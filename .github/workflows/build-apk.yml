@@ -28,7 +28,7 @@ on:
           - none
           - update_existing_tag
       target_version:
-        description: "Optional exact version (e.g. 4.4.0)"
+        description: "Optional exact version (e.g. 1.0.0 or 1.1.0-beta.1)"
         required: false
         default: ""
         type: string
@@ -46,11 +46,14 @@ on:
         required: false
         default: ""
         type: string
-      prerelease:
-        description: "Mark as Pre-release (won't replace Latest release)"
-        required: false
-        default: false
-        type: boolean
+      channel:
+        description: "Release channel (stable = Latest release; beta = GitHub Pre-release with -beta.N)"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - beta
       abi_mode:
         description: "APK architectures (all = arm64+v7a+universal; arm64_only = faster personal test build)"
         required: false
@@ -73,55 +76,86 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Configure Git author & sync tags
+      - name: Configure Git author & sync tags/branches
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch --tags --force
+          git fetch origin main beta 2>/dev/null || true
 
       - name: Resolve version
         id: ver
         env:
           BUMP: ${{ inputs.bump }}
+          CHANNEL: ${{ inputs.channel }}
           TARGET_VERSION: ${{ inputs.target_version }}
         run: |
           set -euo pipefail
-          CUR_CODE=$(grep '^VERSION_CODE=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
-          CUR_NAME=$(grep '^VERSION_NAME=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9.' || true)
-          CUR_CODE=${CUR_CODE:-58}
-          CUR_NAME=${CUR_NAME:-4.3.5}
+          read_code_from_ref() {
+            git show "$1:version.properties" 2>/dev/null | grep '^VERSION_CODE=' | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true
+          }
+          LOCAL_CODE=$(grep '^VERSION_CODE=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
+          MAIN_CODE=$(read_code_from_ref "origin/main")
+          BETA_CODE=$(read_code_from_ref "origin/beta")
+          CUR_CODE=0
+          for c in "${LOCAL_CODE:-0}" "${MAIN_CODE:-0}" "${BETA_CODE:-0}"; do
+            if [ -n "$c" ] && [ "$c" -gt "$CUR_CODE" ]; then CUR_CODE="$c"; fi
+          done
 
-          HIGHEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
-          HIGHEST_TAG_VER="${HIGHEST_TAG#v}"
-          BASE_NAME=$(if [ -n "$HIGHEST_TAG_VER" ]; then printf '%s\n%s\n' "$CUR_NAME" "$HIGHEST_TAG_VER" | sort -V | tail -n 1; else echo "$CUR_NAME"; fi)
+          CUR_NAME=$(grep '^VERSION_NAME=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9A-Za-z.-' || true)
+          CUR_NAME=${CUR_NAME:-1.0.0}
+          CUR_CORE="${CUR_NAME%%-*}"
 
+          HIGHEST_STABLE_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v '-' | head -n 1 || true)
+          HIGHEST_STABLE_VER="${HIGHEST_STABLE_TAG#v}"
+          HIGHEST_ANY_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          HIGHEST_ANY_VER="${HIGHEST_ANY_TAG#v}"
+
+          BASE_CORE=$(if [ -n "$HIGHEST_STABLE_VER" ]; then printf '%s\n%s\n' "$CUR_CORE" "$HIGHEST_STABLE_VER" | sort -V | tail -n 1; else echo "$CUR_CORE"; fi)
           CLEAN_TARGET=$(printf '%s' "$TARGET_VERSION" | tr -d ' \r\n' | sed 's/^v//')
           NEW_CODE=$((CUR_CODE + 1))
           UPDATE_EXISTING="false"
 
           if [ "$BUMP" = "none" ]; then
-            NEW_NAME="$BASE_NAME"
-            NEW_CODE="$CUR_CODE"
+            if [ -n "$CLEAN_TARGET" ]; then
+              NEW_NAME="$CLEAN_TARGET"
+            elif [ "$CHANNEL" = "stable" ]; then
+              NEW_NAME="$CUR_CORE"
+            else
+              NEW_NAME="$CUR_NAME"
+            fi
+            NEW_CODE=$(if [ "$CUR_CODE" -gt 0 ]; then echo "$CUR_CODE"; else echo 1; fi)
           elif [ "$BUMP" = "update_existing_tag" ]; then
             UPDATE_EXISTING="true"
-            NEW_NAME="${CLEAN_TARGET:-$HIGHEST_TAG_VER}"
+            NEW_NAME="${CLEAN_TARGET:-${HIGHEST_ANY_VER:-$CUR_NAME}}"
           elif [ -n "$CLEAN_TARGET" ]; then
             NEW_NAME="$CLEAN_TARGET"
           else
-            IFS='.' read -r MAJ MIN PAT <<< "$BASE_NAME"
-            MAJ=${MAJ:-4}; MIN=${MIN:-3}; PAT=${PAT:-0}
+            IFS='.' read -r MAJ MIN PAT <<< "$BASE_CORE"
+            MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
             if [ "$BUMP" = "major" ]; then MAJ=$((MAJ + 1)); MIN=0; PAT=0
             elif [ "$BUMP" = "minor" ]; then MIN=$((MIN + 1)); PAT=0
             else PAT=$((PAT + 1)); fi
-            NEW_NAME="${MAJ}.${MIN}.${PAT}"
-            while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
-              PAT=$((PAT + 1))
-              NEW_NAME="${MAJ}.${MIN}.${PAT}"
-            done
+            CANDIDATE_CORE="${MAJ}.${MIN}.${PAT}"
+
+            if [ "$CHANNEL" = "beta" ]; then
+              BETA_N=1
+              NEW_NAME="${CANDIDATE_CORE}-beta.${BETA_N}"
+              while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
+                BETA_N=$((BETA_N + 1))
+                NEW_NAME="${CANDIDATE_CORE}-beta.${BETA_N}"
+              done
+            else
+              NEW_NAME="$CANDIDATE_CORE"
+              while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
+                PAT=$((PAT + 1))
+                NEW_NAME="${MAJ}.${MIN}.${PAT}"
+              done
+            fi
           fi
 
           printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.properties
-          echo "prev_tag=${HIGHEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${HIGHEST_ANY_TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${NEW_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=v${NEW_NAME}" >> "$GITHUB_OUTPUT"
@@ -260,7 +294,7 @@ jobs:
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
           BUMP: ${{ inputs.bump }}
-          PRERELEASE: ${{ inputs.prerelease }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           if [ "$BUMP" != "none" ]; then
@@ -273,7 +307,7 @@ jobs:
           git tag -f "$TAG"
           git push -f origin "$TAG"
           FLAGS=""
-          if [ "$PRERELEASE" = "true" ]; then FLAGS="--prerelease"; fi
+          if [ "$CHANNEL" = "beta" ]; then FLAGS="--prerelease"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file generated_release_notes.md $FLAGS
             gh release upload "$TAG" dist_apks/*.apk --clobber
