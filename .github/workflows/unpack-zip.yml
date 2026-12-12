@@ -1,0 +1,56 @@
+name: "Unpack Uploaded Zip (Code Only)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git author
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Validate & unpack ReAnimeX*.zip (without compiling)
+        run: |
+          set -euo pipefail
+          ZIP_FILE=$(ls -t ReAnimeX*.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::No ReAnimeX*.zip found in repo root. Upload a zip first."
+            exit 1
+          fi
+
+          echo "Validating $ZIP_FILE..."
+          unzip -tq "$ZIP_FILE"
+          CONTENTS=$(unzip -Z1 "$ZIP_FILE")
+          for REQ in "ReAnimeX/app/build.gradle.kts" "ReAnimeX/settings.gradle.kts" "ReAnimeX/app/src/main/AndroidManifest.xml"; do
+            if ! echo "$CONTENTS" | grep -qx "$REQ"; then
+              echo "::error::Invalid zip: missing required file $REQ."
+              exit 1
+            fi
+          done
+
+          rm -rf app/src
+          unzip -oq "$ZIP_FILE"
+          rm -rf ReAnimeX/.github ReAnimeX/version.properties
+          cp -rf ReAnimeX/. .
+          rm -rf ReAnimeX
+          rm -f ReAnimeX*.zip
+
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: unpack updated source from $ZIP_FILE"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+            echo "Unpacked and pushed $ZIP_FILE cleanly (no APK build triggered)."
+          else
+            echo "No file changes detected after unpacking $ZIP_FILE."
+          fi

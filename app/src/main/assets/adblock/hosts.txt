@@ -1,0 +1,31 @@
+# Re Anime X — Built-in Ad, Popunder & Tracker Blocklist
+# Cloudflare challenges, AniList, and AI APIs are always whitelisted in AdBlocker.kt
+0.0.0.0 doubleclick.net
+0.0.0.0 pagead2.googlesyndication.com
+0.0.0.0 googlesyndication.com
+0.0.0.0 googleadservices.com
+0.0.0.0 google-analytics.com
+0.0.0.0 googletagmanager.com
+0.0.0.0 adservice.google.com
+0.0.0.0 static.cloudflareinsights.com
+0.0.0.0 popads.net
+0.0.0.0 popcash.net
+0.0.0.0 propellerads.com
+0.0.0.0 exoclick.com
+0.0.0.0 adsterra.com
+0.0.0.0 highperformanceformat.com
+0.0.0.0 profitablegatecpm.com
+0.0.0.0 hilltopads.net
+0.0.0.0 clickadu.com
+0.0.0.0 juicyads.com
+0.0.0.0 trafficjunky.net
+0.0.0.0 mgid.com
+0.0.0.0 taboola.com
+0.0.0.0 outbrain.com
+0.0.0.0 sharethis.com
+0.0.0.0 whos.amung.us
+0.0.0.0 araplhn.org
+0.0.0.0 gotaku.to
+0.0.0.0 histats.com
+0.0.0.0 mc.yandex.ru
+0.0.0.0 connect.facebook.net

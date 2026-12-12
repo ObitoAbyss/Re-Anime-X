@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Downloads · Re:ANIME</title>
+  <style>
+    :root {
+      --background: #000000;
+      --foreground: #ffffff;
+      --card: #0a0a0a;
+      --secondary: #141414;
+      --muted-foreground: #a1a1aa;
+      --primary: #84cc16;
+      --border: rgba(255, 255, 255, 0.1);
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #000000;
+      color: #ffffff;
+      font-family: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      min-height: 100vh;
+    }
+    /* 10/10 Extracted Re:ANIME 65px Top Header */
+    html.rx-blur-on .rx-hdr,
+    html.rx-blur-on .bn {
+      background: rgba(6, 8, 12, 0.64) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+      backdrop-filter: blur(18px) saturate(140%) !important;
+    }
+    html.rx-blur-off .rx-hdr,
+    html.rx-blur-off .bn {
+      background: rgba(0, 0, 0, 0.80) !important;
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+    .rx-hdr {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      height: 65px;
+      padding: 12px 16px;
+      background: #000000;
+      border-bottom: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      box-sizing: border-box;
+    }
+    .rx-hdr-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hud-menu-btn {
+      width: 36px;
+      height: 36px;
+      background: transparent;
+      border: none;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 5px;
+      padding: 0 6px;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    .hud-menu-bar {
+      height: 2px;
+      transform: skewX(-18deg);
+      display: block;
+    }
+    .hud-menu-bar.b1 { width: 20px; background: #84cc16; }
+    .hud-menu-bar.b2 { width: 13px; background: #9ca3af; }
+    .hud-menu-bar.b3 { width: 17px; background: #9ca3af; }
+    .rx-logo-wrap {
+      height: 40px;
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+    }
+    .rx-logo-img {
+      height: 40px;
+      width: auto;
+      max-width: 112px;
+      object-fit: contain;
+      display: block;
+    }
+    .rx-logo-fallback {
+      display: none;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.4px;
+      color: #ffffff;
+    }
+    .rx-logo-fallback span { color: #84cc16; }
+    .rx-hdr-right {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .rx-hdr-icon {
+      width: 36px;
+      height: 36px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: #9ca3af;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .rx-hdr-icon.bell { margin-right: 6px; }
+    .rx-signin-btn {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 13px;
+      margin-left: 4px;
+      border: 1px solid rgba(132, 204, 22, 0.55);
+      border-radius: 7px;
+      background: rgba(132, 204, 22, 0.14);
+      color: #84cc16;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      cursor: pointer;
+    }
+    .rx-avatar-btn {
+      position: relative;
+      width: 36px;
+      height: 36px;
+      padding: 4px;
+      border: none;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    .rx-avatar-circle {
+      width: 28px;
+      height: 28px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: #18181b;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .rx-avatar-circle img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .avatar-frame-overlay {
+      position: absolute;
+      width: 33.6px;
+      height: 33.6px;
+      pointer-events: none;
+      object-fit: contain;
+    }
+    #reanimex-offline-main {
+      padding-bottom: 76px;
+    }
+    /* 10/10 Extracted Re:ANIME 68px Bottom Navbar (.bn) */
+    .bn {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 60;
+      height: 68px;
+      padding: 0 4px;
+      background: #000000;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: stretch;
+      gap: 2px;
+      box-sizing: border-box;
+    }
+    .bn-item {
+      position: relative;
+      flex: 1;
+      height: 100%;
+      padding: 8px 4px 6px;
+      border: none;
+      background: transparent;
+      color: #8b929e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4.8px;
+      cursor: pointer;
+      box-sizing: border-box;
+    }
+    .bn-item.active {
+      color: #84cc16;
+    }
+    .bn-item.active::before {
+      content: "";
+      position: absolute;
+      inset: 4px 2px;
+      background-color: rgba(132, 204, 22, 0.08);
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(132, 204, 22, 0.12) 0px,
+        rgba(132, 204, 22, 0.12) 1px,
+        transparent 1px,
+        transparent 10px
+      );
+      clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+      z-index: -1;
+    }
+    .bn-item.active::after {
+      content: "";
+      position: absolute;
+      top: 4px;
+      left: 50%;
+      width: 26px;
+      height: 3px;
+      transform: translateX(-50%) skewX(-18deg);
+      background: #84cc16;
+      z-index: 1;
+    }
+    .bn-label {
+      font-size: 9.6px;
+      line-height: 14.4px;
+      font-weight: 700;
+      letter-spacing: 0.67px;
+      text-transform: uppercase;
+    }
+  </style>
+</head>
+<body>
+  <header class="rx-hdr">
+    <div class="rx-hdr-left">
+      <button class="hud-menu-btn" data-offline-nav="1" aria-label="Menu">
+        <span class="hud-menu-bar b1"></span>
+        <span class="hud-menu-bar b2"></span>
+        <span class="hud-menu-bar b3"></span>
+      </button>
+      <div class="rx-logo-wrap" data-offline-nav="1">
+        <img class="rx-logo-img" src="https://offline.reanimex.local/cache/logo" alt="Re:ANIME"
+          onerror="this.style.display='none';this.nextElementSibling.style.display='inline';" />
+        <span class="rx-logo-fallback">Re:<span>ANIME</span></span>
+      </div>
+    </div>
+    <div class="rx-hdr-right">
+      <button class="rx-hdr-icon" data-offline-nav="1" aria-label="Search">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </button>
+      <button id="rx-bell-btn" class="rx-hdr-icon bell" data-offline-nav="1" aria-label="Notifications">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+      </button>
+      <button id="rx-avatar-btn" class="rx-avatar-btn" data-offline-nav="1" aria-label="Account">
+        <div class="rx-avatar-circle">
+          <img src="https://offline.reanimex.local/cache/avatar" alt="Avatar"
+            onerror="this.style.display='none';this.nextElementSibling.style.display='block';" />
+          <svg style="display:none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9ca3af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        </div>
+        <img class="avatar-frame-overlay" src="https://offline.reanimex.local/cache/frame" alt="" onerror="this.style.display='none';" />
+      </button>
+      <button id="rx-signin-btn" class="rx-signin-btn" data-offline-nav="1" aria-label="Sign In">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/></svg>
+        <span>Sign In</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="reanimex-offline-main"></main>
+
+  <nav class="bn">
+    <button class="bn-item" data-offline-nav="1" data-offline-path="/home">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <span class="bn-label">HOME</span>
+    </button>
+    <button class="bn-item" data-offline-nav="1" data-offline-path="/search">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <span class="bn-label">SEARCH</span>
+    </button>
+    <button class="bn-item" data-offline-nav="1" data-offline-path="/schedule">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span class="bn-label">SCHEDULE</span>
+    </button>
+    <button class="bn-item" data-offline-nav="1" data-offline-path="/community">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span class="bn-label">COMMUNITY</span>
+    </button>
+    <button class="bn-item active">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20"/><path d="m10 2 0 7 2.5-1.8L15 9V2"/></svg>
+      <span class="bn-label">LIBRARY</span>
+    </button>
+  </nav>
+
+  <script src="https://offline.reanimex.local/downloads_ui.js"></script>
+  <script>
+    (function () {
+      const loggedIn = Boolean(window.__REANIMEX_OFFLINE_LOGGED_IN__);
+      const bellBtn = document.getElementById('rx-bell-btn');
+      const avatarBtn = document.getElementById('rx-avatar-btn');
+      const signinBtn = document.getElementById('rx-signin-btn');
+      if (bellBtn) bellBtn.style.display = loggedIn ? 'inline-flex' : 'none';
+      if (avatarBtn) avatarBtn.style.display = loggedIn ? 'inline-flex' : 'none';
+      if (signinBtn) signinBtn.style.display = loggedIn ? 'none' : 'inline-flex';
+      const mainEl = document.getElementById('reanimex-offline-main');
+      const isLiveOffline = () => {
+        if (typeof window.__REANIMEX_IS_ONLINE__ === 'boolean') return !window.__REANIMEX_IS_ONLINE__;
+        return !navigator.onLine;
+      };
+      document.querySelectorAll('[data-offline-nav="1"]').forEach((el) => {
+        el.addEventListener('click', () => {
+          if (!isLiveOffline()) {
+            const path = el.getAttribute('data-offline-path') || '/home';
+            try {
+              if (window.ReAnimeXBridge && typeof window.ReAnimeXBridge.postMessage === 'function') {
+                window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'navigateOnlinePath', path }));
+                return;
+              }
+            } catch (_) {}
+          }
+          if (window.__REANIMEX_DOWNLOADS_TOAST__) {
+            window.__REANIMEX_DOWNLOADS_TOAST__("You're offline — connect to the internet to browse");
+          }
+        });
+      });
+
+      window.__REANIMEX_APPLY_DOWNLOADS__ = function (snapshot) {
+        if (window.__REANIMEX_RENDER_DOWNLOADS__) {
+          window.__REANIMEX_RENDER_DOWNLOADS__(mainEl, snapshot, { isOffline: true });
+        }
+      };
+
+      // Initial render + request live snapshot from Kotlin bridge
+      window.__REANIMEX_APPLY_DOWNLOADS__(window.__REANIMEX_LAST_DOWNLOADS_SNAPSHOT__ || { episodes: [] });
+      try {
+        if (window.ReAnimeXBridge && typeof window.ReAnimeXBridge.postMessage === 'function') {
+          window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'requestDownloadsSnapshot' }));
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

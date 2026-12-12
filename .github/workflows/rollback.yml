@@ -1,0 +1,46 @@
+name: "Rollback Last Unpack Commit"
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type REVERT to confirm rolling back the latest unpack commit"
+        required: true
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify confirmation
+        run: |
+          if [ "${{ inputs.confirm }}" != "REVERT" ]; then
+            echo "::error::Confirmation failed. Type REVERT to roll back."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 20
+
+      - name: Configure Git author
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Revert latest unpack commit
+        run: |
+          set -euo pipefail
+          TARGET=$(git log --grep="^chore: unpack updated source" -n 1 --format="%H" || true)
+          if [ -z "$TARGET" ]; then
+            echo "::error::No unpack commit found in recent history."
+            exit 1
+          fi
+          echo "Reverting commit $TARGET..."
+          git revert --no-edit "$TARGET"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
