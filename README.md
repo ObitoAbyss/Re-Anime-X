@@ -5,7 +5,7 @@
 <h1>RE:ANIME X</h1>
 
 <p><strong>Re:ANIME, built for Android.</strong><br/>
-Watch smoothly, download full episodes for offline viewing, float videos with working subtitles, and stay synced with your account.</p>
+Watch smoothly, download and export full episodes for offline viewing, float videos with working subtitles, and stay synced with your account.</p>
 
 <p>
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-LATEST%20APK-4D7C0F?style=flat&logo=android&logoColor=84CC16&labelColor=161B22" alt="Download Latest APK" width="220" /></a>
@@ -20,8 +20,9 @@ Watch smoothly, download full episodes for offline viewing, float videos with wo
 
 <p>
 <img src="https://img.shields.io/badge/Android-8.0%2B-15803D?style=flat&logo=android&logoColor=3DDC84&labelColor=161B22" alt="Android 8.0+" />&nbsp;
-<img src="https://img.shields.io/badge/Offline-MKV%20%26%20Soft%20Subs-0E7490?style=flat&labelColor=161B22" alt="Offline MKV & Soft Subs" />&nbsp;
-<img src="https://img.shields.io/badge/PiP-Subtitles%20Supported-4F46E5?style=flat&labelColor=161B22" alt="True PiP With Subtitles" />&nbsp;
+<img src="https://img.shields.io/badge/Offline-MKV%20%26%20Export-0E7490?style=flat&labelColor=161B22" alt="Offline MKV & Export" />&nbsp;
+<img src="https://img.shields.io/badge/PiP-Subtitles%20%26%20Controls-4F46E5?style=flat&labelColor=161B22" alt="True PiP With Subtitles & Controls" />&nbsp;
+<img src="https://img.shields.io/badge/Aniyomi-Extensions-EA580C?style=flat&labelColor=161B22" alt="Aniyomi Extension Support" />&nbsp;
 <img src="https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=flat&logo=discord&logoColor=818CF8&labelColor=161B22" alt="Discord Rich Presence" />&nbsp;
 <img src="https://img.shields.io/badge/Ads-Blocked-047857?style=flat&logo=adguard&logoColor=34D399&labelColor=161B22" alt="Ads Blocked" />
 </p>
@@ -39,19 +40,29 @@ Watch smoothly, download full episodes for offline viewing, float videos with wo
 </tr>
 </table>
 </div>
--->
+\-->
 
-Highlights
+## Highlights
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<h3>Offline Downloads &amp; Built-in Player</h3>
-<p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Watch anywhere offline—and keep your watch progress &amp; XP synced when you're online.</p>
+<h3>Offline Downloads, MKV Export &amp; Player</h3>
+<p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Export finished <code>.mkv</code> files straight to your storage, or watch in the built-in offline player while keeping watch progress &amp; XP synced when online.</p>
 </td>
 <td width="50%" valign="top">
-<h3>True PiP With Working Subtitles</h3>
-<p>Keep watching in a floating window over other apps without losing styled subtitles, complete with Play/Pause and subtitle controls right on the PiP overlay.</p>
+<h3>Aniyomi Helper Support</h3>
+<p>Optionally pair with installed Aniyomi extensions for faster direct episode downloads alongside the built-in downloader, with automatic fallback and in-app extension management.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Custom Player Controls &amp; Gestures</h3>
+<p>Tailor the player to your liking with toggleable touch gestures—brightness &amp; volume swipes, double-tap seek, hold-to-speed, silent tap pause, and screen lock—plus a cleaner watch layout.</p>
+</td>
+<td width="50%" valign="top">
+<h3>True PiP With Subtitles &amp; Controls</h3>
+<p>Keep watching in a floating window over other apps without losing styled subtitles, with customizable Play/Pause, seek, and subtitle (CC) buttons right on the PiP overlay.</p>
 </td>
 </tr>
 <tr>
@@ -76,19 +87,19 @@ Highlights
 </tr>
 </table>
 
-Install
+## Install
 
-Download the latest APK from GitHub Releases.
+1. Download the latest APK from [**GitHub Releases**](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FObitoAbyss%2FRe-Anime-X%2Freleases%2Flatest).
 
-Allow "Install unknown apps" when Android prompts you, then install.
+2. Allow **"Install unknown apps"** when Android prompts you, then install.
 
-Open Re:anime X and sign in to your Re:ANIME account.
+3. Open **Re:anime X** and sign in to your Re:ANIME account.
 
-Updating: Open Settings → App → App Updates and tap Check Now.
+> **Updating:** Open **Settings → App → App Updates** and tap **Check Now**.
+>
+> **Requirements:** Android 8.0 or newer.
 
-Requirements: Android 8.0 or newer.
-
-FAQ
+## FAQ
 
 <details>
 <summary><b>Is this an official Re:ANIME app?</b></summary>
@@ -99,13 +110,19 @@ No. Re:anime X is an independent, unofficial Android companion app and is not af
 <details>
 <summary><b>Why do subtitles stay visible in Picture-in-Picture here?</b></summary>
 
-Normal mobile browsers drop styled subtitles when entering PiP. Re:anime X keeps the video and subtitle layer together inside the floating window and adds a subtitle toggle right on the PiP controls.
+Normal mobile browsers drop styled subtitles when entering PiP. Re:anime X keeps the video and subtitle layer together inside the floating window and adds customizable Play/Pause, seek, and subtitle (CC) buttons right on the PiP controls.
 </details>
 
 <details>
 <summary><b>Do offline episodes still count toward watch progress and XP?</b></summary>
 
 Yes. When you play a downloaded episode from a watch page while online, the built-in offline player continues syncing your watch progress and XP to your account just like normal playback.
+</details>
+
+<details>
+<summary><b>Can I export downloaded episodes to my phone storage?</b></summary>
+
+Yes. Any completed offline episode can be exported directly as a standard <code>.mkv</code> file (with all audio tracks, subtitles, fonts, and chapters included) to play or back up anywhere.
 </details>
 
 <details>
@@ -120,16 +137,16 @@ Yes. Go to <b>Settings → App → Site Domain</b> to switch between <code>reani
 Yes. Your accounts, downloads, and settings stay strictly on your device.
 </details>
 
-License & Disclaimer
+## License & Disclaimer
 
-Licensed under the GNU General Public License v3.0.
+Licensed under the [**GNU General Public License v3.0**](https://www.google.com/search?q=LICENSE).
 
-Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (reanime.to / reanime.cz). All site names, logos, and content belong to their respective owners.
+Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (`reanime.to` / `reanime.cz`). All site names, logos, and content belong to their respective owners.
 
 <div align="center">
 
 <sub>Interested in building from source or contributing? See <a href="docs/DEVELOPMENT.md"><code>docs/DEVELOPMENT.md</code></a> and <a href="CHANGELOG.md"><code>CHANGELOG.md</code></a>.</sub>
 
-<p align="center"><img src="https://count.getloli.com/@Re%20Anime%20X?theme=rule34&padding=5&offset=5&align=top&scale=1&pixelated=0&darkmode=auto" alt="Visitors" /></p>
+<p align="center"><img src="https://moe-counter.es3n1n.eu/@Re%20Anime%20X?name=Re+Anime+X&theme=rule34&padding=5&offset=0&align=top&scale=1&pixelated=0&darkmode=0" alt="Visitors" /></p>
 
 </div>
