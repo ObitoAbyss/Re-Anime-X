@@ -4162,10 +4162,16 @@ class MainActivity : FragmentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            webView?.onResume()
+            webView?.resumeTimers()
+        }
         activeController?.dispatchPipCommand("REANIMEX_PIP_MODE", isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
             mainHandler.postDelayed({
                 if (isInPipModeState.value) {
+                    webView?.onResume()
+                    webView?.resumeTimers()
                     activeController?.dispatchPipCommand("REANIMEX_PIP_MODE", true)
                 }
             }, 140L)
@@ -4181,12 +4187,22 @@ class MainActivity : FragmentActivity() {
             if (::discordRpcManager.isInitialized) {
                 discordRpcManager.onAppBackgrounded(keepAliveForPip = isInPipModeState.value)
             }
+            if (!isInPictureInPictureMode && !isInPipModeState.value) {
+                webView?.onPause()
+            }
         }
     }
 
     override fun onPause() {
         super.onPause()
-        if (!isInPipModeState.value) {
+        val liveUrl = activeUrlState.value.ifBlank { webView?.url.orEmpty() }
+        val pipArmed = isFullscreenState.value || (
+            activeSettings.autoPipEnabled &&
+            pipPlaying &&
+            !isAppLockedState.value &&
+            (liveUrl.contains("/watch/") || ActiveMpvPipBridge.onTogglePlay != null)
+        )
+        if (!isInPictureInPictureMode && !isInPipModeState.value && !pipArmed) {
             webView?.onPause()
         }
     }

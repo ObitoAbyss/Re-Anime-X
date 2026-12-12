@@ -1,8 +1,5 @@
-# Re:anime X v1.0.1
+# Re:anime X v1.0.2
 
 ### Bug Fixes
-- **Picture-in-Picture Video Isolation**: Fixed an issue where Auto-PiP on Android 12–16 could display the site header and breadcrumb above the player instead of filling the floating window with only the video. Ancestor stacking contexts are now unwrapped cleanly, page chrome is hidden during PiP, and scroll position is restored on exit.
-- **Android 16 Auto-PiP Sync**: Added a follow-up PiP layout dispatch after `onPictureInPictureModeChanged` so rapid auto-enter transitions never race WebView relayout.
-
-### UI / Polish
-- **Native Process Exit Diagnostics**: Added Android 11+ `ApplicationExitInfo` startup reporting to the Debug Log so native/OS-level process kills (e.g., `CRASH_NATIVE`, `ANR`, `LOW_MEMORY`) are surfaced alongside Kotlin crash logs.
+- Fixed Picture-in-Picture (PiP) freezing on the page header instead of showing the video player on Android 12–16 by preventing `onPause()` from pausing the WebView while PiP is active or armed to auto-enter.
+- Explicitly resume WebView timers and rendering upon entering PiP so the video-only PiP layout repaints immediately, while still pausing the WebView in `onStop()` when backgrounded without PiP.
