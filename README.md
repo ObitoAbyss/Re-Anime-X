@@ -15,7 +15,6 @@ Watch smoothly, download full episodes for offline viewing, float videos with wo
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=84CC16&label=Release&labelColor=161B22&color=4D7C0F" alt="Latest Release" /></a>&nbsp;
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&logo=github&logoColor=38BDF8&label=Downloads&labelColor=161B22&color=0284C7" alt="Total Downloads" /></a>&nbsp;
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/stargazers"><img src="https://img.shields.io/github/stars/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=F59E0B&label=Stars&labelColor=161B22&color=D97706" alt="GitHub Stars" /></a>&nbsp;
-<img src="https://api.visitorbadge.io/api/VisitorHit?user=ObitoAbyss&repo=Re-Anime-X&label=Visitors&labelColor=%23161B22&countColor=%230D9488&style=flat" alt="Repo Visitors" />&nbsp;
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-7C3AED?style=flat&logo=gnu&logoColor=A78BFA&labelColor=161B22" alt="GPL-3.0 License" /></a>
 </p>
 
@@ -127,6 +126,10 @@ Licensed under the GNU General Public License v3.0.
 
 Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (reanime.to / reanime.cz). All site names, logos, and content belong to their respective owners.
 
-<p align="center"><img src="https://count.getloli.com/@Re%20Anime%20X?theme=rule34&padding=5&offset=5&align=top&scale=1&pixelated=0&darkmode=auto" alt="Visitors" /></p>
+<div align="center">
 
 <sub>Interested in building from source or contributing? See <a href="docs/DEVELOPMENT.md"><code>docs/DEVELOPMENT.md</code></a> and <a href="CHANGELOG.md"><code>CHANGELOG.md</code></a>.</sub>
+
+<p align="center"><img src="https://count.getloli.com/@Re%20Anime%20X?theme=rule34&padding=5&offset=5&align=top&scale=1&pixelated=0&darkmode=auto" alt="Visitors" /></p>
+
+</div>
