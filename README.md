@@ -1,111 +1,132 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.webp" alt="Re:anime X" width="84" height="84" />
+<img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.webp" alt="Re:anime X" width="92" height="92" />
 
 <h1>RE:ANIME X</h1>
 
-<p><strong>Re:ANIME as a real Android app.</strong><br/>
-The site you already use, upgraded with FastStream disk buffering, True PiP with soft subtitles, instant stacked Back navigation, multi-account profiles, and built-in ad blocking.</p>
+<p><strong>Re:ANIME, built for Android.</strong><br/>
+Watch smoothly, download full episodes for offline viewing, float videos with working subtitles, and stay synced with your account.</p>
 
 <p>
-  <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest">
-    <img src="https://img.shields.io/badge/DOWNLOAD-APK-84CC16?style=for-the-badge&logo=android&logoColor=08090D&labelColor=11131B" alt="Download APK" />
-  </a>
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-LATEST%20APK-4D7C0F?style=flat&logo=android&logoColor=84CC16&labelColor=161B22" alt="Download Latest APK" width="220" /></a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat&logo=android&logoColor=white" alt="Android 8.0+" />
-  <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-818CF8?style=flat&logo=kotlin&logoColor=white" alt="Kotlin Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Ads-Blocked-22D3EE?style=flat" alt="Ads Blocked" />
-  <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&color=38BDF8" alt="Latest Release" /></a>
-  <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&color=A78BFA" alt="Total Downloads" /></a>
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=84CC16&label=Release&labelColor=161B22&color=4D7C0F" alt="Latest Release" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&logo=github&logoColor=38BDF8&label=Downloads&labelColor=161B22&color=0284C7" alt="Total Downloads" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/stargazers"><img src="https://img.shields.io/github/stars/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=F59E0B&label=Stars&labelColor=161B22&color=D97706" alt="GitHub Stars" /></a>&nbsp;
+<img src="https://api.visitorbadge.io/api/VisitorHit?user=ObitoAbyss&repo=Re-Anime-X&label=Visitors&labelColor=%23161B22&countColor=%230D9488&style=flat" alt="Repo Visitors" />&nbsp;
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-7C3AED?style=flat&logo=gnu&logoColor=A78BFA&labelColor=161B22" alt="GPL-3.0 License" /></a>
+</p>
+
+<p>
+<img src="https://img.shields.io/badge/Android-8.0%2B-15803D?style=flat&logo=android&logoColor=3DDC84&labelColor=161B22" alt="Android 8.0+" />&nbsp;
+<img src="https://img.shields.io/badge/Offline-MKV%20%26%20Soft%20Subs-0E7490?style=flat&labelColor=161B22" alt="Offline MKV & Soft Subs" />&nbsp;
+<img src="https://img.shields.io/badge/PiP-Subtitles%20Supported-4F46E5?style=flat&labelColor=161B22" alt="True PiP With Subtitles" />&nbsp;
+<img src="https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=flat&logo=discord&logoColor=818CF8&labelColor=161B22" alt="Discord Rich Presence" />&nbsp;
+<img src="https://img.shields.io/badge/Ads-Blocked-047857?style=flat&logo=adguard&logoColor=34D399&labelColor=161B22" alt="Ads Blocked" />
 </p>
 
 </div>
 
-<!-- Drop portrait phone screenshots into art/screenshots/ to display the showcase row -->
-<!--
-| Home | Watch & Player | FastStream Cache | Settings & Accounts |
-| :---: | :---: | :---: | :---: |
-| <img src="art/screenshots/home.png" width="180" /> | <img src="art/screenshots/player.png" width="180" /> | <img src="art/screenshots/cache.png" width="180" /> | <img src="art/screenshots/settings.png" width="180" /> |
+<!-- Screenshots Showcase (uncomment after adding phone screenshots into art/screenshots/)
+<div align="center">
+<table>
+<tr>
+<td align="center"><img src="art/screenshots/home.png" width="190" alt="Home" /><br/><sub><b>Home</b></sub></td>
+<td align="center"><img src="art/screenshots/player.png" width="190" alt="Player & PiP" /><br/><sub><b>Player &amp; PiP</b></sub></td>
+<td align="center"><img src="art/screenshots/offline.png" width="190" alt="Offline Library" /><br/><sub><b>Offline Downloads</b></sub></td>
+<td align="center"><img src="art/screenshots/settings.png" width="190" alt="Settings" /><br/><sub><b>Settings</b></sub></td>
+</tr>
+</table>
+</div>
 -->
 
-## Why Re:anime X
+Highlights
 
-* **Your real Re:ANIME account & XP stay intact:** Runs the real site directly inside an optimized Chromium WebView, so your watchlist, comments, AniList sync, and XP rewards work natively.
-* **True PiP with working soft `.ass` subtitles:** Standard Android browser PiP strips `libass` soft subtitles because it only pops out `<video>`. Re:anime X uses native Android Activity PiP so both video and soft `.ass` subtitles stay crisp inside the floating window—with **CC** and **Play/Pause** controls right on the PiP overlay.
-* **FastStream v2 persistent disk buffering:** Parallel 4-thread HLS segment pre-loader (`Manual`, `Half Ep`, or `Full Ep`) with disk persistence, episode pinning, and token-resilient cache hits across restarts.
-* **Instant Back without losing Page 5:** Dynamic RAM-aware stacked WebViews keep Watchlist, Browse, Search, and Community pages frozen at your exact page number and scroll position when you open an anime.
-* **Zero ads & tiny footprint:** Host-level ad & popup blocking with an ~1.8 MB R8-minified APK.
+<table>
+<tr>
+<td width="50%" valign="top">
+<h3>Offline Downloads &amp; Built-in Player</h3>
+<p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Watch anywhere offline—and keep your watch progress &amp; XP synced when you're online.</p>
+</td>
+<td width="50%" valign="top">
+<h3>True PiP With Working Subtitles</h3>
+<p>Keep watching in a floating window over other apps without losing styled subtitles, complete with Play/Pause and subtitle controls right on the PiP overlay.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Smoother Streaming (FastStream)</h3>
+<p>Preloads upcoming parts of an episode ahead of playback so you get fewer stalls and faster seeking, even on mobile data.</p>
+</td>
+<td width="50%" valign="top">
+<h3>Discord Rich Presence</h3>
+<p>Show the anime and episode you're watching directly on your Discord profile, with custom buttons and built-in privacy filters.</p>
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<h3>Multi-Account &amp; App Lock</h3>
+<p>Switch between accounts in one tap without logging out, protect the app with fingerprint or PIN lock, and hide the app preview from Android Recents.</p>
+</td>
+<td width="50%" valign="top">
+<h3>Ad-Free &amp; In-App Updates</h3>
+<p>Blocks intrusive ads and popups out of the box, supports custom mirror domains, and lets you check and install new releases right inside the app.</p>
+</td>
+</tr>
+</table>
 
-## Features
+Install
 
-**Better mobile player**
-Hooks Re:ANIME's native fullscreen PiP button into True Activity PiP (preserving `libass` soft subs + CC/Play-Pause overlay buttons), keeps the screen awake in fullscreen, collapses the giant *Watch More Seasons* grid by default, and includes an optional drag-and-drop customize bar (Silent Tap Pause, Screen Lock, Hold-Slide Speed, Double-Tap Seek—all toggleable gestures OFF by default).
+Download the latest APK from GitHub Releases.
 
-**FastStream v2 HLS prefetcher**
-Pre-downloads upcoming HLS segments on 4 parallel threads into persistent app storage with configurable `Manual` (seconds/minutes), `Half Ep`, or `Full Ep` preload modes, adjustable cache size limits (`250 MB`–`4 GB`), auto-clear retention (`1d`–`30d` / `Never`), and one-tap **Load All** / **Pin Cache** slots integrated into the native watch bar.
+Allow "Install unknown apps" when Android prompts you, then install.
 
-**Instant Back (Dynamic Stacked WebViews)**
-Automatically scales the stacked page cache to your phone's RAM (`3` on ≤4 GB, `4` on 6 GB, `5` on 8 GB, `7` on ≥12 GB, or manual `Off` / `2`–`8` in Settings), pauses hidden layers, reuses a single video decoder, and evicts oldest hidden pages under `onTrimMemory()` pressure.
+Open Re:anime X and sign in to your Re:ANIME account.
 
-**Multi-Account quick switching**
-Uses native Chromium `ProfileStore` isolated profiles right at the top of Settings (`Main` + custom accounts). Switch accounts in one tap without re-logging in, while sharing your FastStream disk cache and offline downloads across profiles.
+Updating: Open Settings → App → App Updates and tap Check Now.
 
-**Built-in ad blocker & in-app updates**
-Blocks ad/tracker hosts and gestureless redirects while keeping Cloudflare and media CDNs working, paired with a built-in GitHub Releases updater.
+Requirements: Android 8.0 or newer.
 
-## Install
-
-1. Download the latest `ReAnimeX-v*.apk` from [GitHub Releases](https://github.com/ObitoAbyss/Re-Anime-X/releases).
-2. Allow **"Install unknown apps"** when prompted by Android and install the APK.
-3. Open **Re:anime X** and sign in to your Re:ANIME account.
-
-* **Updating:** Open **Settings → Site & App → App Updates** and tap **Check Now** (for private repos, paste a Fine-Grained Read-Only GitHub token scoped only to `Contents: Read-only` for this repo).
-* **Requirements:** Android 8.0 (API 26) or newer.
-
-## FAQ
+FAQ
 
 <details>
 <summary><b>Is this an official Re:ANIME app?</b></summary>
-<br/>
+
 No. Re:anime X is an independent, unofficial Android companion app and is not affiliated with Re:ANIME.
 </details>
 
 <details>
-<summary><b>Why do soft subtitles work in Re:anime X PiP when Chrome loses them?</b></summary>
-<br/>
-Chrome's browser PiP only extracts the raw <code>&lt;video&gt;</code> element, leaving Re:ANIME's <code>libassjs-canvas</code> subtitle layer behind. Re:anime X hooks the player's PiP button into Android's native Activity PiP, which keeps both the video and the subtitle canvas together—and adds a native <b>CC</b> toggle button directly inside the PiP window.
+<summary><b>Why do subtitles stay visible in Picture-in-Picture here?</b></summary>
+
+Normal mobile browsers drop styled subtitles when entering PiP. Re:anime X keeps the video and subtitle layer together inside the floating window and adds a subtitle toggle right on the PiP controls.
 </details>
 
 <details>
-<summary><b>Does Instant Back (Stacked WebViews) use a lot of RAM?</b></summary>
-<br/>
-Hidden pages underneath are paused immediately (<code>WebView.onPause()</code>), video pages reuse a single decoder layer, and the stack cap auto-scales to your device's RAM (3 on 4 GB phones up to 7 on 12 GB phones) with automatic low-memory eviction. You can also set a manual limit or turn it off in <b>Settings → Site & App</b>.
-</details>
+<summary><b>Do offline episodes still count toward watch progress and XP?</b></summary>
 
-<details>
-<summary><b>Where are my settings and tokens stored?</b></summary>
-<br/>
-Everything stays strictly on your device (<code>android:allowBackup="false"</code>). No analytics, no telemetry, and no tokens are ever baked into the APK.
+Yes. When you play a downloaded episode from a watch page while online, the built-in offline player continues syncing your watch progress and XP to your account just like normal playback.
 </details>
 
 <details>
 <summary><b>Can I switch Re:ANIME mirror domains?</b></summary>
-<br/>
-Yes—open <b>Settings → Site & App → Site Domain</b> to switch between <code>reanime.to</code>, <code>reanime.cz</code>, or add any custom mirror domain.
+
+Yes. Go to <b>Settings → App → Site Domain</b> to switch between <code>reanime.to</code>, <code>reanime.cz</code>, or add any custom mirror domain.
 </details>
 
-## What's New
+<details>
+<summary><b>Is my data kept private?</b></summary>
 
-See [GitHub Releases](https://github.com/ObitoAbyss/Re-Anime-X/releases) and [`CHANGELOG.md`](CHANGELOG.md) for full release history.
+Yes. Your accounts, downloads, and settings stay strictly on your device.
+</details>
 
-## Building & Contributing
+License & Disclaimer
 
-* **Developers:** See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for architecture, Gradle builds, signing, and the GitHub Actions release pipeline.
-* **AI Agents & Vibe Coders:** Read [`AGENTS.md`](AGENTS.md) first for the file map, design tokens, and **"Do Not Break" Workarounds Registry**.
+Licensed under the GNU General Public License v3.0.
 
-## Credits & Disclaimer
+Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (reanime.to / reanime.cz). All site names, logos, and content belong to their respective owners.
 
-* Built with **Kotlin**, **Jetpack Compose**, **AndroidX WebKit**, and **Lucide** outline SVG icons.
-* **Disclaimer:** Re:anime X is not affiliated with Re:ANIME (`reanime.to` / `reanime.cz`). All site names, logos, and content belong to their respective owners.
+<p align="center"><img src="https://count.getloli.com/@Re%20Anime%20X?theme=rule34&padding=5&offset=5&align=top&scale=1&pixelated=0&darkmode=auto" alt="Visitors" /></p>
+
+<sub>Interested in building from source or contributing? See <a href="docs/DEVELOPMENT.md"><code>docs/DEVELOPMENT.md</code></a> and <a href="CHANGELOG.md"><code>CHANGELOG.md</code></a>.</sub>
