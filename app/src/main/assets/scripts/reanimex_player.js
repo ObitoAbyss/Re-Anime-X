@@ -890,10 +890,14 @@
       const st = document.createElement('style');
       st.id = 'reanimex-top-pip-style';
       st.textContent =
-        'html.reanimex-page-pip, html.reanimex-page-pip body { overflow: hidden !important; background: #000 !important; }' +
-        'html.reanimex-page-pip iframe.reanimex-pip-target { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483647 !important; background: #000 !important; border: 0 !important; border-radius: 0 !important; margin: 0 !important; padding: 0 !important; }';
+        'html.reanimex-page-pip, html.reanimex-page-pip body { overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; }' +
+        'html.reanimex-page-pip header, html.reanimex-page-pip nav, html.reanimex-page-pip footer, html.reanimex-page-pip aside { display: none !important; }' +
+        'html.reanimex-page-pip body > :not(.reanimex-pip-ancestor):not(.reanimex-pip-target), html.reanimex-page-pip .reanimex-pip-ancestor > :not(.reanimex-pip-ancestor):not(.reanimex-pip-target) { display: none !important; }' +
+        'html.reanimex-page-pip .reanimex-pip-ancestor { position: static !important; transform: none !important; filter: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; contain: none !important; will-change: auto !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; border: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; background: #000 !important; z-index: auto !important; }' +
+        'html.reanimex-page-pip iframe.reanimex-pip-target { display: block !important; visibility: visible !important; opacity: 1 !important; position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483647 !important; background: #000 !important; border: 0 !important; border-radius: 0 !important; margin: 0 !important; padding: 0 !important; }';
       (document.head || document.documentElement).appendChild(st);
     };
+    let savedPrePipScrollY = null;
 
     // Report live native video iframe bounds to Kotlin for YouTube-style smooth Android 12+ PiP sourceRectHint
     let lastPipRectKey = '';
@@ -934,16 +938,36 @@
         if (cmd === 'REANIMEX_PIP_MODE') {
           ensureTopPipStyle();
           const on = Boolean(active);
-          document.documentElement.classList.toggle('reanimex-page-pip', on);
+          document.querySelectorAll('.reanimex-pip-ancestor').forEach((el) => el.classList.remove('reanimex-pip-ancestor'));
           const iframes = Array.from(document.querySelectorAll('iframe'));
           iframes.forEach((f) => f.classList.remove('reanimex-pip-target'));
           if (on) {
+            if (savedPrePipScrollY === null) {
+              savedPrePipScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+            }
             const target = iframes.find((f) => {
               const r = f.getBoundingClientRect();
               return r.width > 120 && r.height > 70;
-            }) || iframes[0];
-            if (target) target.classList.add('reanimex-pip-target');
+            }) || iframes.find((f) => /embed|player|watch|vid|stream/i.test(f.src || '')) || iframes[0];
+            if (target) {
+              target.classList.add('reanimex-pip-target');
+              let cur = target.parentElement;
+              while (cur && cur !== document.body && cur !== document.documentElement) {
+                cur.classList.add('reanimex-pip-ancestor');
+                cur = cur.parentElement;
+              }
+              document.documentElement.classList.add('reanimex-page-pip');
+              window.scrollTo(0, 0);
+            } else {
+              document.documentElement.classList.remove('reanimex-page-pip');
+            }
           } else {
+            document.documentElement.classList.remove('reanimex-page-pip');
+            if (savedPrePipScrollY !== null) {
+              const sy = savedPrePipScrollY;
+              savedPrePipScrollY = null;
+              setTimeout(() => { try { window.scrollTo(0, sy); } catch (_) {} }, 60);
+            }
             lastPipRectKey = '';
             setTimeout(reportNativeVideoBounds, 250);
           }

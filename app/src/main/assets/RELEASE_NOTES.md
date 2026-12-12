@@ -1,14 +1,8 @@
-# Re:anime X v1.0.0
-
-### Features
-- Initial public release of **Re:anime X**, a native Android companion app for Re:ANIME built with Kotlin, Jetpack Compose, and libmpv.
-- Full offline episode downloads with multi-audio MKV packing, ASS/SRT/VTT subtitles, embedded custom fonts, intro/outro chapters, and an offline player with 15s watch progress XP sync.
-- FastStream HLS prefetch cache, true Activity Picture-in-Picture with soft `.ass` subtitles, native ad blocker, Discord Rich Presence, multi-account quick switching, and optional Aniyomi extension resolver.
-- Rename-proof in-app GitHub Releases updater powered by GitHub's permanent repository ID.
+# Re:anime X v1.0.1
 
 ### Bug Fixes
-- Expanded built-in player sniffer to capture site-provided intro/outro timestamps (`timestamps`, `skipTimes`, `chapters`, `highlights`, `op`/`ed`) directly, with atomic merge-on-write persistence and independent intro/outro AniSkip/IntroDB fallback.
-- Hardened HLS download resume, multi-audio track verification, and Auto-PiP exit handling.
+- **Picture-in-Picture Video Isolation**: Fixed an issue where Auto-PiP on Android 12–16 could display the site header and breadcrumb above the player instead of filling the floating window with only the video. Ancestor stacking contexts are now unwrapped cleanly, page chrome is hidden during PiP, and scroll position is restored on exit.
+- **Android 16 Auto-PiP Sync**: Added a follow-up PiP layout dispatch after `onPictureInPictureModeChanged` so rapid auto-enter transitions never race WebView relayout.
 
 ### UI / Polish
-- Material 3 Obsidian & Lime glassmorphism UI with Android 12+ live GPU blur and 3-tab Settings sheet (`Player`, `Saved`, `App`).
+- **Native Process Exit Diagnostics**: Added Android 11+ `ApplicationExitInfo` startup reporting to the Debug Log so native/OS-level process kills (e.g., `CRASH_NATIVE`, `ANR`, `LOW_MEMORY`) are surfaced alongside Kotlin crash logs.

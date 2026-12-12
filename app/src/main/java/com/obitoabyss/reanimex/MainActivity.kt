@@ -1509,6 +1509,33 @@ class MainActivity : FragmentActivity() {
         adBlocker = AdBlocker(applicationContext)
         debugLogger = DebugLogger(applicationContext)
         debugLogger.installCrashHandler()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val exits = am?.getHistoricalProcessExitReasons(packageName, 0, 2).orEmpty()
+                val prev = exits.firstOrNull()
+                if (prev != null && prev.reason != android.app.ApplicationExitInfo.REASON_EXIT_SELF &&
+                    prev.reason != android.app.ApplicationExitInfo.REASON_USER_REQUESTED &&
+                    prev.reason != android.app.ApplicationExitInfo.REASON_USER_STOPPED
+                ) {
+                    val reasonLabel = when (prev.reason) {
+                        android.app.ApplicationExitInfo.REASON_CRASH -> "CRASH"
+                        android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+                        android.app.ApplicationExitInfo.REASON_ANR -> "ANR"
+                        android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+                        android.app.ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+                        android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE"
+                        else -> "REASON_${prev.reason}"
+                    }
+                    val desc = prev.description?.take(180).orEmpty()
+                    debugLogger.log(
+                        "CRASH",
+                        "Previous process exit: $reasonLabel (status=${prev.status}, pss=${prev.pss / 1024}MB${if (desc.isNotBlank()) ", $desc" else ""})",
+                        isError = true
+                    )
+                }
+            }
+        }
         hlsPrefetchEngine = HlsPrefetchEngine(applicationContext, debugLogger, downloadOwnershipRegistry)
         downloadQueueManager = DownloadQueueManager(applicationContext, debugLogger)
         aniyomiExtensionManager = AniyomiExtensionManager(applicationContext, debugLogger)
@@ -4136,7 +4163,13 @@ class MainActivity : FragmentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
         activeController?.dispatchPipCommand("REANIMEX_PIP_MODE", isInPictureInPictureMode)
-        if (!isInPictureInPictureMode) {
+        if (isInPictureInPictureMode) {
+            mainHandler.postDelayed({
+                if (isInPipModeState.value) {
+                    activeController?.dispatchPipCommand("REANIMEX_PIP_MODE", true)
+                }
+            }, 140L)
+        } else {
             updatePipParamsSafely()
         }
     }
@@ -4168,7 +4201,9 @@ class MainActivity : FragmentActivity() {
             val jsSafeMethod = if (activeSettings.downloadMethod == SitePrefs.DOWNLOAD_METHOD_EXTENSION) "extension" else "builtin"
             val clearPipJs = if (!isInPipModeState.value) {
                 "document.documentElement.classList.remove('reanimex-page-pip');" +
-                "document.body&&document.body.classList.remove('reanimex-page-pip');"
+                "document.body&&document.body.classList.remove('reanimex-page-pip');" +
+                "document.querySelectorAll('.reanimex-pip-ancestor').forEach(function(e){e.classList.remove('reanimex-pip-ancestor');});" +
+                "document.querySelectorAll('.reanimex-pip-target').forEach(function(e){e.classList.remove('reanimex-pip-target');});"
             } else ""
             wv.evaluateJavascript(
                 "try{localStorage.setItem('reanimex_dl_method','$jsSafeMethod');$clearPipJs}catch(_){}",
