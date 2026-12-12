@@ -40,66 +40,66 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 </tr>
 </table>
 </div>
-\-->
+-->
 
-## Highlights
+Highlights
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<h3>Offline Downloads, MKV Export &amp; Player</h3>
+<p><strong>Offline Downloads, MKV Export &amp; Player</strong></p>
 <p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Export finished <code>.mkv</code> files straight to your storage, or watch in the built-in offline player while keeping watch progress &amp; XP synced when online.</p>
 </td>
 <td width="50%" valign="top">
-<h3>Aniyomi Helper Support</h3>
+<p><strong>Aniyomi Helper Support</strong></p>
 <p>Optionally pair with installed Aniyomi extensions for faster direct episode downloads alongside the built-in downloader, with automatic fallback and in-app extension management.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Custom Player Controls &amp; Gestures</h3>
+<p><strong>Custom Player Controls &amp; Gestures</strong></p>
 <p>Tailor the player to your liking with toggleable touch gestures—brightness &amp; volume swipes, double-tap seek, hold-to-speed, silent tap pause, and screen lock—plus a cleaner watch layout.</p>
 </td>
 <td width="50%" valign="top">
-<h3>True PiP With Subtitles &amp; Controls</h3>
+<p><strong>True PiP With Subtitles &amp; Controls</strong></p>
 <p>Keep watching in a floating window over other apps without losing styled subtitles, with customizable Play/Pause, seek, and subtitle (CC) buttons right on the PiP overlay.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Smoother Streaming (FastStream)</h3>
+<p><strong>Smoother Streaming (FastStream)</strong></p>
 <p>Preloads upcoming parts of an episode ahead of playback so you get fewer stalls and faster seeking, even on mobile data.</p>
 </td>
 <td width="50%" valign="top">
-<h3>Discord Rich Presence</h3>
+<p><strong>Discord Rich Presence</strong></p>
 <p>Show the anime and episode you're watching directly on your Discord profile, with custom buttons and built-in privacy filters.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<h3>Multi-Account &amp; App Lock</h3>
+<p><strong>Multi-Account &amp; App Lock</strong></p>
 <p>Switch between accounts in one tap without logging out, protect the app with fingerprint or PIN lock, and hide the app preview from Android Recents.</p>
 </td>
 <td width="50%" valign="top">
-<h3>Ad-Free &amp; In-App Updates</h3>
+<p><strong>Ad-Free &amp; In-App Updates</strong></p>
 <p>Blocks intrusive ads and popups out of the box, supports custom mirror domains, and lets you check and install new releases right inside the app.</p>
 </td>
 </tr>
 </table>
 
-## Install
+Install
 
-1. Download the latest APK from [**GitHub Releases**](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FObitoAbyss%2FRe-Anime-X%2Freleases%2Flatest).
+Download the latest APK from GitHub Releases.
 
-2. Allow **"Install unknown apps"** when Android prompts you, then install.
+Allow "Install unknown apps" when Android prompts you, then install.
 
-3. Open **Re:anime X** and sign in to your Re:ANIME account.
+Open Re:anime X and sign in to your Re:ANIME account.
 
-> **Updating:** Open **Settings → App → App Updates** and tap **Check Now**.
->
-> **Requirements:** Android 8.0 or newer.
+Updating: Open Settings → App → App Updates and tap Check Now.
 
-## FAQ
+Requirements: Android 8.0 or newer.
+
+FAQ
 
 <details>
 <summary><b>Is this an official Re:ANIME app?</b></summary>
@@ -137,11 +137,11 @@ Yes. Go to <b>Settings → App → Site Domain</b> to switch between <code>reani
 Yes. Your accounts, downloads, and settings stay strictly on your device.
 </details>
 
-## License & Disclaimer
+License & Disclaimer
 
-Licensed under the [**GNU General Public License v3.0**](https://www.google.com/search?q=LICENSE).
+Licensed under the GNU General Public License v3.0.
 
-Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (`reanime.to` / `reanime.cz`). All site names, logos, and content belong to their respective owners.
+Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (reanime.to / reanime.cz). All site names, logos, and content belong to their respective owners.
 
 <div align="center">
 
