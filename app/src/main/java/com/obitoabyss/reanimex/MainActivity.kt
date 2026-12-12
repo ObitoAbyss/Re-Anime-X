@@ -306,22 +306,7 @@ class MainActivity : FragmentActivity() {
     }
     private val installedExtensionsState = mutableStateOf<List<InstalledAniyomiExtension>>(emptyList())
 
-    private data class StackLayer(
-        val webView: WebView,
-        val controller: ReAnimeWebController,
-        var isWatchPage: Boolean = false,
-        var lastUrl: String = "",
-        var savedScrollY: Int = 0
-    )
-
-    private data class ColdHistoryEntry(
-        val url: String,
-        val scrollY: Int = 0
-    )
-
-    private val webViewStack = mutableListOf<StackLayer>()
-    private val coldHistory = mutableListOf<ColdHistoryEntry>()
-    private var stackContainer: FrameLayout? = null
+    private var webViewContainer: FrameLayout? = null
     @Volatile private var modalOverlayBlockingWebView: Boolean = false
     private var webView: WebView? = null
     private var activeController: ReAnimeWebController? = null
@@ -337,7 +322,6 @@ class MainActivity : FragmentActivity() {
     private val isInPipModeState = mutableStateOf(false)
     private val isFullscreenState = mutableStateOf(false)
     private val activeUrlState = mutableStateOf("")
-    private val stackDepthState = mutableIntStateOf(1)
     private val canGoBackState = mutableStateOf(false)
     private val loadProgressStateHolder = mutableIntStateOf(0)
     private var pipPlaying: Boolean = true
@@ -412,7 +396,7 @@ class MainActivity : FragmentActivity() {
                     if (!isNetworkOnlineState.value) {
                         isNetworkOnlineState.value = true
                         if (::debugLogger.isInitialized) debugLogger.log("NET", "Network restored (online)")
-                        webViewStack.forEach { it.controller.pushOnlineStatus(true) }
+                        activeController?.pushOnlineStatus(true)
                         onNetworkStateChangedCallback?.invoke(true)
                     }
                     if (::discordRpcManager.isInitialized) {
@@ -469,7 +453,7 @@ class MainActivity : FragmentActivity() {
                         if (isNetworkOnlineState.value) {
                             isNetworkOnlineState.value = false
                             if (::debugLogger.isInitialized) debugLogger.log("NET", "Network lost (offline)")
-                            webViewStack.forEach { it.controller.pushOnlineStatus(false) }
+                            activeController?.pushOnlineStatus(false)
                             onNetworkStateChangedCallback?.invoke(false)
                         }
                     }
@@ -568,25 +552,6 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
-
-    private fun computeDeviceRamGb(): Int {
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val mi = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(mi)
-        return ((mi.totalMem + (512L * 1024L * 1024L)) / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(2)
-    }
-
-    private fun computeAutoStackLimit(): Int {
-        val ramGb = computeDeviceRamGb()
-        return when {
-            ramGb >= 12 -> 7
-            ramGb >= 8 -> 5
-            ramGb >= 6 -> 4
-            else -> 3
-        }
-    }
-
-    private fun effectiveStackLimit(): Int = 1 // Single WebView mode (per-route scroll restorer handles back position)
 
     private fun notifyUpdateAvailable(update: AppReleaseInfo) {
         if (sitePrefs.getLastNotifiedUpdateTag() == update.tagName) return
@@ -932,7 +897,7 @@ class MainActivity : FragmentActivity() {
         existingLease: OwnershipLease? = null
     ) {
         // Validate container BEFORE acquiring ownership so we never leak an active lease on early return
-        val container = stackContainer
+        val container = webViewContainer
         if (container == null) {
             val released = existingLease?.let { downloadOwnershipRegistry.releaseIfGeneration(episodeKey, it.generation) }
             val errDetail = ((released?.stageErrors ?: existingLease?.stageErrors ?: emptyList()) + "Built-in: Background container unavailable").joinToString(" | ")
@@ -1233,7 +1198,7 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun createConfiguredLayer(url: String, settings: com.obitoabyss.reanimex.data.AppSettings): StackLayer {
+    private fun createConfiguredWebView(url: String, settings: com.obitoabyss.reanimex.data.AppSettings): Pair<WebView, ReAnimeWebController> {
         val wv = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1249,10 +1214,6 @@ class MainActivity : FragmentActivity() {
                 if (webView === wv) loadProgressStateHolder.intValue = p
             },
             onUrlChanged = { u ->
-                webViewStack.find { it.webView === wv }?.let {
-                    it.lastUrl = u
-                    it.isWatchPage = u.lowercase().contains("/watch/")
-                }
                 if (webView === wv) {
                     if (lastVisitedUrl != null && lastVisitedUrl != u) {
                         onClearInlineOfflineCallback?.invoke()
@@ -1289,7 +1250,7 @@ class MainActivity : FragmentActivity() {
                     mainHandler.post {
                         val target = lastVisitedUrl?.takeIf { it.startsWith("https://") }
                             ?: SitePrefs.baseUrlFor(activeSettings.activeDomain)
-                        resetStackAndLoad(target, activeSettings)
+                        loadFreshWebView(target, activeSettings)
                     }
                 }
             },
@@ -1308,9 +1269,6 @@ class MainActivity : FragmentActivity() {
             onVideoBoundsChanged = { rect ->
                 pipSourceRect = rect
                 updatePipParamsSafely()
-            },
-            onPushStackUrl = { destUrl, scrollY, fromUrl ->
-                pushStackLayer(destUrl, scrollY, fromUrl)
             },
             onActiveUserProfileDetected = { uname, avUrl ->
                 val updated = sitePrefs.updateAccountDetectedProfile(activeSettings.activeAccountId, uname, avUrl)
@@ -1510,151 +1468,34 @@ class MainActivity : FragmentActivity() {
         }
         ctrl.configure(wv, settings)
         wv.loadUrl(url)
-        return StackLayer(
-            webView = wv,
-            controller = ctrl,
-            isWatchPage = url.lowercase().contains("/watch/"),
-            lastUrl = url
-        )
+        return wv to ctrl
     }
 
-    private fun destroyLayer(layer: StackLayer) {
-        runCatching { layer.controller.dispose() }
+    private fun destroyCurrentWebView() {
+        runCatching { activeController?.dispose() }
         runCatching {
-            layer.webView.onPause()
-            layer.webView.stopLoading()
-            (layer.webView.parent as? ViewGroup)?.removeView(layer.webView)
-            layer.webView.destroy()
-        }
-    }
-
-    private fun evictOldestHiddenLayerIfPossible(saveToColdHistory: Boolean = true): Boolean {
-        if (webViewStack.size <= 1) return false
-        val oldest = webViewStack.removeAt(0)
-        val oldestUrl = oldest.lastUrl.ifBlank { oldest.webView.url.orEmpty() }
-        if (saveToColdHistory && oldestUrl.startsWith("https://")) {
-            coldHistory.add(ColdHistoryEntry(oldestUrl, oldest.savedScrollY))
-            while (coldHistory.size > 25) coldHistory.removeAt(0)
-        }
-        destroyLayer(oldest)
-        stackDepthState.intValue = webViewStack.size + coldHistory.size
-        debugLogger.log("APP", "Evicted oldest WebView to cold history (live=${webViewStack.size}, cold=${coldHistory.size})")
-        return true
-    }
-
-    private fun pushStackLayer(url: String, prevScrollY: Int = 0, fromUrl: String = "") {
-        val container = stackContainer ?: return
-        val limit = effectiveStackLimit()
-        val curTop = webViewStack.lastOrNull()
-
-        if (limit <= 1) {
-            curTop?.webView?.loadUrl(url)
-            return
-        }
-
-        curTop?.savedScrollY = prevScrollY
-        if (fromUrl.startsWith("https://")) {
-            curTop?.lastUrl = fromUrl
-        }
-
-        // Check live memory pressure before allocating a new WebView (spill oldest into coldHistory so Back never skips!)
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val mi = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(mi)
-        while (webViewStack.size >= limit || (mi.lowMemory && webViewStack.size > 1)) {
-            if (!evictOldestHiddenLayerIfPossible(saveToColdHistory = true)) break
-            am.getMemoryInfo(mi)
-        }
-
-        // Freeze current top WebView underneath (preserves exact page & scroll, pauses hidden video!)
-        curTop?.webView?.apply {
-            onPause()
-            visibility = View.GONE
-        }
-
-        val nextLayer = createConfiguredLayer(url, activeSettings)
-        if (globalRecordingActive) {
-            mainHandler.postDelayed({ nextLayer.controller.setRecordingActive(true) }, 600L)
-            synchronized(crossWebViewTimeline) {
-                crossWebViewTimeline.add("{\"type\":\"stack_push\",\"url\":\"$url\"}")
+            webView?.let { wv ->
+                wv.onPause()
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
             }
         }
-        container.addView(nextLayer.webView)
-        webViewStack.add(nextLayer)
-        webView = nextLayer.webView
-        activeController = nextLayer.controller
-        canGoBackState.value = false
-        stackDepthState.intValue = webViewStack.size + coldHistory.size
-        debugLogger.log("APP", "Pushed stacked WebView (live=${webViewStack.size}/$limit, cold=${coldHistory.size})")
+        webView = null
+        activeController = null
     }
 
-    private fun popStackLayer(): Boolean {
-        val container = stackContainer ?: return false
-        if (webViewStack.size > 1) {
-            val top = webViewStack.removeAt(webViewStack.lastIndex)
-            destroyLayer(top)
-            val restored = webViewStack.last()
-            restored.webView.visibility = View.VISIBLE
-            restored.webView.onResume()
-            webView = restored.webView
-            activeController = restored.controller
-            val restoredUrl = restored.lastUrl.ifBlank { restored.webView.url.orEmpty() }
-            lastVisitedUrl = restoredUrl
-            activeUrlState.value = restoredUrl
-            if (!restoredUrl.contains("/watch/") && ActiveMpvPipBridge.onTogglePlay == null) {
-                pipPlaying = false
-                updatePipParamsSafely()
-            }
-            canGoBackState.value = restored.webView.canGoBack()
-            stackDepthState.intValue = webViewStack.size + coldHistory.size
-            debugLogger.log("APP", "Popped live stacked WebView -> 0ms resume (live=${webViewStack.size}, cold=${coldHistory.size})")
-            return true
-        }
-        // Spillover: restore most recent Cold History page so Back walks exact path and never skips!
-        if (coldHistory.isNotEmpty()) {
-            val cold = coldHistory.removeAt(coldHistory.lastIndex)
-            webViewStack.toList().forEach { destroyLayer(it) }
-            webViewStack.clear()
-            container.removeAllViews()
-            val restored = createConfiguredLayer(cold.url, activeSettings)
-            container.addView(restored.webView)
-            webViewStack.add(restored)
-            webView = restored.webView
-            activeController = restored.controller
-            lastVisitedUrl = cold.url
-            activeUrlState.value = cold.url
-            if (!cold.url.contains("/watch/") && ActiveMpvPipBridge.onTogglePlay == null) {
-                pipPlaying = false
-                updatePipParamsSafely()
-            }
-            canGoBackState.value = false
-            stackDepthState.intValue = webViewStack.size + coldHistory.size
-            if (cold.scrollY > 0) {
-                mainHandler.postDelayed({
-                    restored.webView.evaluateJavascript("window.scrollTo(0, ${cold.scrollY})", null)
-                }, 900L)
-            }
-            debugLogger.log("APP", "Restored cold history page (cold remaining=${coldHistory.size})")
-            return true
-        }
-        return false
-    }
-
-    private fun resetStackAndLoad(url: String, settings: com.obitoabyss.reanimex.data.AppSettings) {
-        val container = stackContainer ?: return
+    private fun loadFreshWebView(url: String, settings: com.obitoabyss.reanimex.data.AppSettings) {
+        val container = webViewContainer ?: return
         activeSettings = settings
-        coldHistory.clear()
-        webViewStack.toList().forEach { destroyLayer(it) }
-        webViewStack.clear()
+        destroyCurrentWebView()
         container.removeAllViews()
-        val root = createConfiguredLayer(url, settings)
-        container.addView(root.webView)
-        webViewStack.add(root)
-        webView = root.webView
-        activeController = root.controller
+        val (wv, ctrl) = createConfiguredWebView(url, settings)
+        container.addView(wv)
+        webView = wv
+        activeController = ctrl
         lastVisitedUrl = url
         canGoBackState.value = false
-        stackDepthState.intValue = 1
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -2048,8 +1889,6 @@ class MainActivity : FragmentActivity() {
         var isDownloadingUpdate by remember { mutableStateOf(false) }
         var updateDownloadProgress by remember { mutableStateOf(0f) }
         val multiProfileSupported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
-        val deviceRamGb = remember { computeDeviceRamGb() }
-        val autoStackCap = remember { computeAutoStackLimit() }
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var isBusy by remember { mutableStateOf(false) }
         val installedExtensions by installedExtensionsState
@@ -2066,14 +1905,13 @@ class MainActivity : FragmentActivity() {
         val isFullscreenVideo by isFullscreenState
         val isInPipMode by isInPipModeState
         val canGoBack by canGoBackState
-        val activeStackDepth by stackDepthState
 
         activeSettings = settings
 
         LaunchedEffect(Unit) {
             sitePrefs.markUpdateChecked()
             val res = withContext(Dispatchers.IO) {
-                AppUpdater.checkLatestRelease(settings.githubUpdateToken)
+                AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA)
             }
             res.onSuccess { rel ->
                 if (rel.isNewer) {
@@ -2083,7 +1921,7 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        BackHandler(enabled = activeOfflinePlay != null || isFullscreenVideo || showSettings || canGoBack || activeStackDepth > 1) {
+        BackHandler(enabled = activeOfflinePlay != null || isFullscreenVideo || showSettings || canGoBack) {
             when {
                 showSettings -> showSettings = false
                 activeOfflinePlay != null -> {
@@ -2095,7 +1933,6 @@ class MainActivity : FragmentActivity() {
                     updatePipParamsSafely()
                 }
                 webView?.canGoBack() == true -> webView?.goBack()
-                activeStackDepth > 1 -> popStackLayer()
             }
         }
 
@@ -2113,7 +1950,7 @@ class MainActivity : FragmentActivity() {
                 put("recX", settings.recFabXRatio.toDouble())
                 put("recY", settings.recFabYRatio.toDouble())
             }.toString()
-            webViewStack.lastOrNull()?.webView?.evaluateJavascript("window.__reanimexUpdateFabs && window.__reanimexUpdateFabs($payload);", null)
+            webView?.evaluateJavascript("window.__reanimexUpdateFabs && window.__reanimexUpdateFabs($payload);", null)
         }
         val openSettingsSheetWithBlur: () -> Unit = {
             statusMessage = null
@@ -2139,14 +1976,12 @@ class MainActivity : FragmentActivity() {
                 synchronized(crossWebViewTimeline) { crossWebViewTimeline.clear() }
                 globalRecordingActive = true
                 isRecordingDevTools = true
-                webViewStack.forEach {
-                    it.controller.setRecordingActive(true)
-                    it.controller.startDevToolsRecording()
-                }
+                activeController?.setRecordingActive(true)
+                activeController?.startDevToolsRecording()
             } else {
                 globalRecordingActive = false
                 isRecordingDevTools = false
-                webViewStack.forEach { it.controller.setRecordingActive(false) }
+                activeController?.setRecordingActive(false)
                 activeController?.stopDevToolsRecording { showDevToolsDialog = true }
             }
             pushFrostedFabsToWebView()
@@ -2166,13 +2001,13 @@ class MainActivity : FragmentActivity() {
         onSwipeHudStyleChangedCallback = { style ->
             val updated = sitePrefs.setSwipeHudStyle(style)
             settings = updated
-            webViewStack.forEach { it.controller.pushSwipeHudStyle(updated.swipeHudStyle) }
+            activeController?.pushSwipeHudStyle(updated.swipeHudStyle)
         }
         onHideFloatingSnapshotCallback = {
             if (isRecordingDevTools) {
                 globalRecordingActive = false
                 isRecordingDevTools = false
-                webViewStack.forEach { it.controller.setRecordingActive(false) }
+                activeController?.setRecordingActive(false)
                 activeController?.stopDevToolsRecording {}
             }
             settings = sitePrefs.updateFlags(floatingSnapshotEnabled = false)
@@ -2212,10 +2047,10 @@ class MainActivity : FragmentActivity() {
             val anyBlurOverlayOpen = showSettings || showDiscordRpcSettings ||
                 (showOfflinePopup && !activeUrlState.value.startsWith(ReAnimeWebController.OFFLINE_DOWNLOADS_URL))
 
-            // Ensure stackContainer stays 100% sharp (blur is drawn strictly clipped inside each sheet)
-            LaunchedEffect(stackContainer) {
+            // Ensure webViewContainer stays 100% sharp (blur is drawn strictly clipped inside each sheet)
+            LaunchedEffect(webViewContainer) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    stackContainer?.setRenderEffect(null)
+                    webViewContainer?.setRenderEffect(null)
                 }
             }
             LaunchedEffect(blurUiActive, anyBlurOverlayOpen) {
@@ -2251,10 +2086,10 @@ class MainActivity : FragmentActivity() {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        stackContainer = this
+                        webViewContainer = this
                         val target = lastVisitedUrl?.takeIf { it.startsWith("https://") }
                             ?: SitePrefs.baseUrlFor(settings.activeDomain)
-                        resetStackAndLoad(target, settings)
+                        loadFreshWebView(target, settings)
                     }
                 }
             )
@@ -2318,14 +2153,12 @@ class MainActivity : FragmentActivity() {
                                         synchronized(crossWebViewTimeline) { crossWebViewTimeline.clear() }
                                         globalRecordingActive = true
                                         isRecordingDevTools = true
-                                        webViewStack.forEach {
-                                            it.controller.setRecordingActive(true)
-                                            it.controller.startDevToolsRecording()
-                                        }
+                                        activeController?.setRecordingActive(true)
+                                        activeController?.startDevToolsRecording()
                                     } else {
                                         globalRecordingActive = false
                                         isRecordingDevTools = false
-                                        webViewStack.forEach { it.controller.setRecordingActive(false) }
+                                        activeController?.setRecordingActive(false)
                                         activeController?.stopDevToolsRecording {
                                             showDevToolsDialog = true
                                         }
@@ -2606,7 +2439,7 @@ class MainActivity : FragmentActivity() {
                     defaultOfflineSubs = settings.defaultOfflineSubs,
                     swipeHudStyle = settings.swipeHudStyle,
                     onSetSwipeHudStyle = { st ->
-                        settings = sitePrefs.setSwipeHudStyle(st); webViewStack.forEach { it.controller.pushSwipeHudStyle(settings.swipeHudStyle) }
+                        settings = sitePrefs.setSwipeHudStyle(st); activeController?.pushSwipeHudStyle(settings.swipeHudStyle)
                         activeSettings = settings
                     },
                     onRpcPlaybackUpdate = { playingNow, posSec, durSec ->
@@ -2676,7 +2509,7 @@ class MainActivity : FragmentActivity() {
                 defaultOfflineSubs = settings.defaultOfflineSubs,
                 swipeHudStyle = settings.swipeHudStyle,
                 onSetSwipeHudStyle = { st ->
-                    settings = sitePrefs.setSwipeHudStyle(st); webViewStack.forEach { it.controller.pushSwipeHudStyle(settings.swipeHudStyle) }
+                    settings = sitePrefs.setSwipeHudStyle(st); activeController?.pushSwipeHudStyle(settings.swipeHudStyle)
                     activeSettings = settings
                 },
                 autoPlay = settings.offlineAutoPlay,
@@ -3245,9 +3078,6 @@ class MainActivity : FragmentActivity() {
                     discordRpcStatusText = discordRpcStatusText,
                     queueDeferReason = queueDeferReasonState.value,
                     multiProfileSupported = multiProfileSupported,
-                    deviceRamGb = deviceRamGb,
-                    autoStackCap = autoStackCap,
-                    activeStackDepth = activeStackDepth,
                     isCheckingUpdate = isCheckingUpdate
                 ),
                 actions = SettingsActions(
@@ -3256,7 +3086,7 @@ class MainActivity : FragmentActivity() {
                         val updated = sitePrefs.saveDomain(raw)
                         if (updated != null) {
                             settings = updated
-                            resetStackAndLoad(SitePrefs.baseUrlFor(updated.activeDomain), updated)
+                            loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                             statusMessage = "Switched site to ${SitePrefs.baseUrlFor(updated.activeDomain)}"
                         } else {
                             statusMessage = "Enter a valid domain like reanime.to/home or reanime.cz"
@@ -3265,7 +3095,7 @@ class MainActivity : FragmentActivity() {
                     onRemoveCustomDomain = { domain ->
                         val updated = sitePrefs.removeCustomDomain(domain)
                         settings = updated
-                        resetStackAndLoad(SitePrefs.baseUrlFor(updated.activeDomain), updated)
+                        loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                     },
                     onUpdateFlags = { adBlock, hlsPrefetch, usbDebug, devTools, floatingSnap ->
                         val updated = sitePrefs.updateFlags(
@@ -3281,7 +3111,7 @@ class MainActivity : FragmentActivity() {
                             statusMessage = if (updated.usbDebuggingEnabled) "USB WebView Inspect enabled." else "USB WebView Inspect disabled."
                         }
                         val needsReload = adBlock != null || hlsPrefetch != null
-                        webViewStack.forEach { it.controller.updateSettings(updated, reloadPage = needsReload && it.webView === webView) }
+                        activeController?.updateSettings(updated, reloadPage = needsReload)
                         if (needsReload) {
                             statusMessage = "Saved & reloading page..."
                         }
@@ -3295,7 +3125,7 @@ class MainActivity : FragmentActivity() {
                             retentionDays = retentionDays
                         )
                         settings = updated
-                        webViewStack.forEach { it.controller.updateSettings(updated, reloadPage = false) }
+                        activeController?.updateSettings(updated, reloadPage = false)
                         statusMessage = "Updated FastStream cache & preload settings."
                     },
                     onOpenBatterySettings = {
@@ -3337,7 +3167,7 @@ class MainActivity : FragmentActivity() {
                     onWatchDownload = { watchUrl ->
                         if (watchUrl.startsWith("https://")) {
                             showSettings = false
-                            pushStackLayer(watchUrl, 0)
+                            webView?.loadUrl(watchUrl)
                         }
                     },
                     onCancelDownload = { epKey ->
@@ -3516,9 +3346,7 @@ class MainActivity : FragmentActivity() {
                         settings = updated
                         activeSettings = updated
                         val jsSafeMethod = if (method == SitePrefs.DOWNLOAD_METHOD_EXTENSION) "extension" else "builtin"
-                        webViewStack.forEach { entry ->
-                            entry.webView.evaluateJavascript("try{localStorage.setItem('reanimex_dl_method','$jsSafeMethod');}catch(_){}", null)
-                        }
+                        webView?.evaluateJavascript("try{localStorage.setItem('reanimex_dl_method','$jsSafeMethod');}catch(_){}", null)
                         statusMessage = if (method == SitePrefs.DOWNLOAD_METHOD_EXTENSION) {
                             "Download method set to Download Helper."
                         } else {
@@ -3627,7 +3455,7 @@ class MainActivity : FragmentActivity() {
                         val updated = sitePrefs.updateFlags(blurUiEnabled = enabled)
                         settings = updated
                         activeSettings = updated
-                        webViewStack.forEach { it.controller.pushBlurUiEnabled(enabled) }
+                        activeController?.pushBlurUiEnabled(enabled)
                         statusMessage = if (enabled) "Blur UI enabled." else "Blur UI disabled (95% black UI)."
                     },
                     onUpdateOfflineDefaults = { defAudio, defSubs ->
@@ -3655,9 +3483,7 @@ class MainActivity : FragmentActivity() {
                         hlsPrefetchEngine.downloadCacheExtras = updated.downloadCacheExtras
                         if (quality != null) {
                             hlsPrefetchEngine.preferredQuality = updated.downloadQuality
-                            webViewStack.forEach { entry ->
-                                entry.controller.updateSettings(updated)
-                            }
+                            activeController?.updateSettings(updated)
                             val safeQ = updated.downloadQuality.replace("'", "")
                             webView?.evaluateJavascript(
                                 "try{localStorage.setItem('reanimex_dl_quality','$safeQ');if(window.__REANIMEX_CONFIG__)window.__REANIMEX_CONFIG__.downloadQuality='$safeQ';}catch(e){}",
@@ -3724,7 +3550,7 @@ class MainActivity : FragmentActivity() {
                         if (accId != settings.activeAccountId) {
                             val updated = sitePrefs.selectAccount(accId)
                             settings = updated
-                            resetStackAndLoad(SitePrefs.baseUrlFor(updated.activeDomain), updated)
+                            loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                             val name = updated.accounts.find { it.id == accId }?.name ?: accId
                             statusMessage = "Switched to account: $name"
                             showSettings = false
@@ -3734,7 +3560,7 @@ class MainActivity : FragmentActivity() {
                         val updated = sitePrefs.addAccount(name)
                         if (updated != null) {
                             settings = updated
-                            resetStackAndLoad(SitePrefs.baseUrlFor(updated.activeDomain), updated)
+                            loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                             statusMessage = "Created & switched to account: ${name.trim()}"
                             showSettings = false
                         } else {
@@ -3756,23 +3582,22 @@ class MainActivity : FragmentActivity() {
                         val updated = sitePrefs.deleteAccount(accId)
                         settings = updated
                         if (wasActive) {
-                            resetStackAndLoad(SitePrefs.baseUrlFor(updated.activeDomain), updated)
+                            loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                         }
                         if (multiProfileSupported) {
                             runCatching { ProfileStore.getInstance().deleteProfile(accId) }
                         }
                         statusMessage = "Deleted account profile."
                     },
-                    onUpdateStackedLimit = { newLim ->
-                        val updated = sitePrefs.updateStackedWebViewLimit(newLim)
+                    onUpdateChannel = { channel ->
+                        val updated = sitePrefs.updateUpdateChannel(channel)
                         settings = updated
                         activeSettings = updated
-                        val cap = effectiveStackLimit()
-                        while (webViewStack.size > cap) {
-                            if (!evictOldestHiddenLayerIfPossible()) break
+                        statusMessage = if (updated.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA) {
+                            "Update channel set to Beta. Tap Check to look for beta builds."
+                        } else {
+                            "Update channel set to Stable."
                         }
-                        webViewStack.forEach { it.controller.updateSettings(updated, reloadPage = false) }
-                        statusMessage = if (newLim == 0) "Stacked pages disabled." else "Stacked page limit updated."
                     },
                     onSaveGithubToken = { token ->
                         settings = sitePrefs.saveGithubToken(token)
@@ -3784,7 +3609,7 @@ class MainActivity : FragmentActivity() {
                             statusMessage = "Checking GitHub Releases..."
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
-                                    AppUpdater.checkLatestRelease(settings.githubUpdateToken)
+                                    AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA)
                                 }
                                 isCheckingUpdate = false
                                 sitePrefs.markUpdateChecked()
@@ -3802,7 +3627,7 @@ class MainActivity : FragmentActivity() {
                         }
                     },
                     onGoHome = {
-                        resetStackAndLoad(SitePrefs.baseUrlFor(settings.activeDomain), settings)
+                        loadFreshWebView(SitePrefs.baseUrlFor(settings.activeDomain), settings)
                         showSettings = false
                     }
                 )
@@ -3887,7 +3712,7 @@ class MainActivity : FragmentActivity() {
         val upd = availableUpdate
         if (upd != null) {
             ReleaseNotesFullScreenSheet(
-                title = "Update Available",
+                title = if (upd.isPreRelease) "Beta Update Available" else "Update Available",
                 versionBadge = "v${BuildConfig.VERSION_NAME} → ${upd.tagName}",
                 markdown = upd.releaseNotes,
                 primaryButtonLabel = if (isDownloadingUpdate) "Downloading..." else "Download & Install",
@@ -4292,10 +4117,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun detachAndDestroyAllWebViews() {
-        webViewStack.toList().forEach { destroyLayer(it) }
-        webViewStack.clear()
-        webView = null
-        activeController = null
+        destroyCurrentWebView()
     }
 
     override fun onUserLeaveHint() {
@@ -4375,15 +4197,6 @@ class MainActivity : FragmentActivity() {
                 mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 200L)
             }
             appBackgroundedAtMs = 0L
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if ((level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_COMPLETE) && webViewStack.size > 1) {
-            debugLogger.log("APP", "Critical memory trim (level=$level) — evicting oldest hidden WebView")
-            mainHandler.post { evictOldestHiddenLayerIfPossible() }
         }
     }
 

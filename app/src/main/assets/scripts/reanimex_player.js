@@ -3082,41 +3082,6 @@
       } catch (_) {}
     };
 
-    // Exact-Path Universal Stacked WebView Interceptor:
-    // Every cross-path same-origin link click pushes a fresh stacked WebView (preserving exact page & scroll underneath!).
-    // Same-pathname changes (e.g. Watchlist page 4 -> 5, Ep 1 -> 2, filters) stay in-place.
-    if (false && baseCfg.stackedNavEnabled !== false) { // Disabled: Single-WebView native SvelteKit SPA navigation
-      document.addEventListener('click', (ev) => {
-        try {
-          if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
-          const t = ev.target;
-          if (!t || !(t instanceof Element)) return;
-          if (t.closest('.reanimex-top-bar')) return;
-          const a = t.closest('a[href]');
-          if (!a) return;
-          // Ignore nested action buttons inside an anchor (e.g. watchlist edit/remove icon) unless the button itself wraps the link
-          const innerBtn = t.closest('button');
-          if (innerBtn && a.contains(innerBtn)) return;
-          const href = a.getAttribute('href') || '';
-          if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
-          const dest = new URL(a.href, location.href);
-          if (dest.origin !== location.origin) return;
-          // Stay in same WebView for same pathname (pagination, episode switcher, query filters)
-          if (dest.pathname.replace(/\/+$/, '') === location.pathname.replace(/\/+$/, '')) return;
-          if (dest.href === location.href) return;
-          try {
-            if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur();
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-          } catch (_) {}
-          if (sendOriginScopedBridge('pushStackUrl', { url: dest.href, fromUrl: location.href, scrollY: Math.round(window.scrollY || 0) })) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
-          }
-        } catch (_) {}
-      }, true);
-    }
-
     // Collapsible "WATCH MORE SEASONS OF THIS ANIME" section on /watch/... pages (collapsed by default)
     const SEASONS_COLLAPSED_KEY = 'reanimex_seasons_collapsed_v1';
     const ensureCollapsibleSeasons = () => {

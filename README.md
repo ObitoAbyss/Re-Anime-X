@@ -12,18 +12,19 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 </p>
 
 <p>
-<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=84CC16&label=Release&labelColor=161B22&color=4D7C0F" alt="Latest Release" /></a> 
-<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&logo=github&logoColor=38BDF8&label=Downloads&labelColor=161B22&color=0284C7" alt="Total Downloads" /></a> 
-<a href="https://github.com/ObitoAbyss/Re-Anime-X/stargazers"><img src="https://img.shields.io/github/stars/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=F59E0B&label=Stars&labelColor=161B22&color=D97706" alt="GitHub Stars" /></a> 
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=84CC16&label=Stable&labelColor=161B22&color=4D7C0F" alt="Latest Stable Release" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?include_prereleases&style=flat&logo=github&logoColor=F59E0B&label=Beta&labelColor=161B22&color=D97706" alt="Latest Beta Release" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&logo=github&logoColor=38BDF8&label=Downloads&labelColor=161B22&color=0284C7" alt="Total Downloads" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/stargazers"><img src="https://img.shields.io/github/stars/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=F59E0B&label=Stars&labelColor=161B22&color=D97706" alt="GitHub Stars" /></a>&nbsp;
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-7C3AED?style=flat&logo=gnu&logoColor=A78BFA&labelColor=161B22" alt="GPL-3.0 License" /></a>
 </p>
 
 <p>
-<img src="https://img.shields.io/badge/Android-8.0%2B-15803D?style=flat&logo=android&logoColor=3DDC84&labelColor=161B22" alt="Android 8.0+" /> 
-<img src="https://img.shields.io/badge/Offline-MKV%20%26%20Export-0E7490?style=flat&labelColor=161B22" alt="Offline MKV & Export" /> 
-<img src="https://img.shields.io/badge/PiP-Subtitles%20%26%20Controls-4F46E5?style=flat&labelColor=161B22" alt="True PiP With Subtitles & Controls" /> 
-<img src="https://img.shields.io/badge/Aniyomi-Extensions-EA580C?style=flat&labelColor=161B22" alt="Aniyomi Extension Support" /> 
-<img src="https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=flat&logo=discord&logoColor=818CF8&labelColor=161B22" alt="Discord Rich Presence" /> 
+<img src="https://img.shields.io/badge/Android-8.0%2B-15803D?style=flat&logo=android&logoColor=3DDC84&labelColor=161B22" alt="Android 8.0+" />&nbsp;
+<img src="https://img.shields.io/badge/Offline-MKV%20%26%20Export-0E7490?style=flat&labelColor=161B22" alt="Offline MKV & Export" />&nbsp;
+<img src="https://img.shields.io/badge/PiP-Subtitles%20%26%20Controls-4F46E5?style=flat&labelColor=161B22" alt="True PiP With Subtitles & Controls" />&nbsp;
+<img src="https://img.shields.io/badge/Aniyomi-Extensions-EA580C?style=flat&labelColor=161B22" alt="Aniyomi Extension Support" />&nbsp;
+<img src="https://img.shields.io/badge/Discord-Rich%20Presence-5865F2?style=flat&logo=discord&logoColor=818CF8&labelColor=161B22" alt="Discord Rich Presence" />&nbsp;
 <img src="https://img.shields.io/badge/Ads-Blocked-047857?style=flat&logo=adguard&logoColor=34D399&labelColor=161B22" alt="Ads Blocked" />
 </p>
 
@@ -34,21 +35,21 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 <table>
 <tr>
 <td align="center"><img src="art/screenshots/home.png" width="190" alt="Home" /><br/><sub><b>Home</b></sub></td>
-<td align="center"><img src="art/screenshots/player.png" width="190" alt="Player & PiP" /><br/><sub><b>Player & PiP</b></sub></td>
+<td align="center"><img src="art/screenshots/player.png" width="190" alt="Player & PiP" /><br/><sub><b>Player &amp; PiP</b></sub></td>
 <td align="center"><img src="art/screenshots/offline.png" width="190" alt="Offline Library" /><br/><sub><b>Offline Downloads</b></sub></td>
 <td align="center"><img src="art/screenshots/settings.png" width="190" alt="Settings" /><br/><sub><b>Settings</b></sub></td>
 </tr>
 </table>
 </div>
--->
+\-->
 
 ## Highlights
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<p><strong>Offline Downloads, MKV Export & Player</strong></p>
-<p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Export finished <code>.mkv</code> files straight to your storage, or watch in the built-in offline player while keeping watch progress & XP synced when online.</p>
+<p><strong>Offline Downloads, MKV Export &amp; Player</strong></p>
+<p>Save full episodes with multiple audio tracks, styled subtitles, custom fonts, and intro/outro skip chapters. Export finished <code>.mkv</code> files straight to your storage, or watch in the built-in offline player while keeping watch progress &amp; XP synced when online.</p>
 </td>
 <td width="50%" valign="top">
 <p><strong>Aniyomi Helper Support</strong></p>
@@ -57,11 +58,11 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 </tr>
 <tr>
 <td width="50%" valign="top">
-<p><strong>Custom Player Controls & Gestures</strong></p>
-<p>Tailor the player to your liking with toggleable touch gestures—brightness & volume swipes, double-tap seek, hold-to-speed, silent tap pause, and screen lock—plus a cleaner watch layout.</p>
+<p><strong>Custom Player Controls &amp; Gestures</strong></p>
+<p>Tailor the player to your liking with toggleable touch gestures—brightness &amp; volume swipes, double-tap seek, hold-to-speed, silent tap pause, and screen lock—plus a cleaner watch layout.</p>
 </td>
 <td width="50%" valign="top">
-<p><strong>True PiP With Subtitles & Controls</strong></p>
+<p><strong>True PiP With Subtitles &amp; Controls</strong></p>
 <p>Keep watching in a floating window over other apps without losing styled subtitles, with customizable Play/Pause, seek, and subtitle (CC) buttons right on the PiP overlay.</p>
 </td>
 </tr>
@@ -77,11 +78,11 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 </tr>
 <tr>
 <td width="50%" valign="top">
-<p><strong>Multi-Account & App Lock</strong></p>
+<p><strong>Multi-Account &amp; App Lock</strong></p>
 <p>Switch between accounts in one tap without logging out, protect the app with fingerprint or PIN lock, and hide the app preview from Android Recents.</p>
 </td>
 <td width="50%" valign="top">
-<p><strong>Ad-Free & In-App Updates</strong></p>
+<p><strong>Ad-Free &amp; In-App Updates</strong></p>
 <p>Blocks intrusive ads and popups out of the box, supports custom mirror domains, and lets you check and install new releases right inside the app.</p>
 </td>
 </tr>
@@ -89,11 +90,14 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 
 ## Install
 
-1. Download the latest APK from **[GitHub Releases](https://github.com/ObitoAbyss/Re-Anime-X/releases/latest)**.
+1. Download the latest APK from [**GitHub Releases**](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FObitoAbyss%2FRe-Anime-X%2Freleases%2Flatest).
+
 2. Allow **"Install unknown apps"** when Android prompts you, then install.
+
 3. Open **Re:anime X** and sign in to your Re:ANIME account.
 
-> **Updating:** Open **Settings → App → App Updates** and tap **Check Now**.  
+> **Updating:** Open **Settings → App → App Updates** and tap **Check Now**.
+>
 > **Requirements:** Android 8.0 or newer.
 
 ## FAQ
@@ -136,7 +140,7 @@ Yes. Your accounts, downloads, and settings stay strictly on your device.
 
 ## License & Disclaimer
 
-Licensed under the **[GNU General Public License v3.0](LICENSE)**.
+Licensed under the [**GNU General Public License v3.0**](https://www.google.com/search?q=LICENSE).
 
 Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (`reanime.to` / `reanime.cz`). All site names, logos, and content belong to their respective owners.
 

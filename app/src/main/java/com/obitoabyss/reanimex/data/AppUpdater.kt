@@ -23,17 +23,19 @@ data class AppReleaseInfo(
     val isNewer: Boolean,
     val expectedSha256: String = "",
     val checksumApiUrl: String = "",
-    val checksumBrowserUrl: String = ""
+    val checksumBrowserUrl: String = "",
+    val isPreRelease: Boolean = false
 )
 
 object AppUpdater {
-    private fun latestReleaseApiUrl(): String {
+    private fun releaseApiUrl(includePreReleases: Boolean): String {
+        val suffix = if (includePreReleases) "releases?per_page=10" else "releases/latest"
         val repoId = BuildConfig.GITHUB_REPO_ID.trim()
         if (repoId.isNotEmpty() && repoId.all { it.isDigit() }) {
-            return "https://api.github.com/repositories/$repoId/releases/latest"
+            return "https://api.github.com/repositories/$repoId/$suffix"
         }
         val repo = BuildConfig.GITHUB_REPO.trim().ifBlank { "ObitoAbyss/Re-Anime-X" }
-        return "https://api.github.com/repos/$repo/releases/latest"
+        return "https://api.github.com/repos/$repo/$suffix"
     }
 
     private data class ApkAssetCandidate(
@@ -64,10 +66,64 @@ object AppUpdater {
         return universal ?: candidates.first()
     }
 
-    fun checkLatestRelease(token: String?): Result<AppReleaseInfo> {
+    private fun parseReleaseObject(obj: JSONObject): AppReleaseInfo? {
+        if (obj.optBoolean("draft", false)) return null
+        val tag = obj.optString("tag_name", "").trim()
+        if (tag.isBlank()) return null
+        val version = tag.removePrefix("v").removePrefix("V")
+        val body = obj.optString("body", "").trim()
+        val isPre = obj.optBoolean("prerelease", false) || version.contains('-')
+        val assets: JSONArray? = obj.optJSONArray("assets")
+
+        val apkCandidates = mutableListOf<ApkAssetCandidate>()
+        var checksumApiUrl = ""
+        var checksumBrowserUrl = ""
+
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val name = a.optString("name", "")
+                val apiUrl = a.optString("url", "")
+                val browserUrl = a.optString("browser_download_url", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    apkCandidates.add(
+                        ApkAssetCandidate(
+                            name = name,
+                            apiUrl = apiUrl,
+                            browserUrl = browserUrl,
+                            sizeBytes = a.optLong("size", 0L),
+                            sha256Digest = extractSha256Digest(a.optString("digest", ""))
+                        )
+                    )
+                } else if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                    checksumApiUrl = apiUrl
+                    checksumBrowserUrl = browserUrl
+                }
+            }
+        }
+
+        val chosen = selectBestApkAsset(apkCandidates)
+        if (chosen == null || (chosen.apiUrl.isBlank() && chosen.browserUrl.isBlank())) return null
+        return AppReleaseInfo(
+            tagName = tag,
+            versionName = version,
+            releaseNotes = body.ifBlank { "No release notes provided." },
+            apkName = chosen.name,
+            assetApiUrl = chosen.apiUrl,
+            browserDownloadUrl = chosen.browserUrl,
+            sizeBytes = chosen.sizeBytes,
+            isNewer = isRemoteNewer(version, BuildConfig.VERSION_NAME),
+            expectedSha256 = chosen.sha256Digest,
+            checksumApiUrl = checksumApiUrl,
+            checksumBrowserUrl = checksumBrowserUrl,
+            isPreRelease = isPre
+        )
+    }
+
+    fun checkLatestRelease(token: String?, includePreReleases: Boolean = false): Result<AppReleaseInfo> {
         return runCatching {
             val cleanToken = token?.trim().orEmpty()
-            val conn = (URL(latestReleaseApiUrl()).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(releaseApiUrl(includePreReleases)).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
                 readTimeout = 15_000
@@ -81,63 +137,30 @@ object AppUpdater {
             try {
                 val code = conn.responseCode
                 if (code == 404 && cleanToken.isBlank()) {
-                    error("Repo is private — add a read-only GitHub token in Settings to check updates.")
+                    error("No published release found yet (or repo is private).")
                 }
                 if (code == 401 || code == 403) {
                     error("GitHub token rejected (HTTP $code). Verify Contents: Read-only scope.")
                 }
                 require(code in 200..299) { "GitHub API returned HTTP $code" }
                 val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val obj = JSONObject(raw)
-                val tag = obj.optString("tag_name", "").trim()
-                val version = tag.removePrefix("v").removePrefix("V")
-                val body = obj.optString("body", "").trim()
-                val assets: JSONArray? = obj.optJSONArray("assets")
-
-                val apkCandidates = mutableListOf<ApkAssetCandidate>()
-                var checksumApiUrl = ""
-                var checksumBrowserUrl = ""
-
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val a = assets.optJSONObject(i) ?: continue
-                        val name = a.optString("name", "")
-                        val apiUrl = a.optString("url", "")
-                        val browserUrl = a.optString("browser_download_url", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkCandidates.add(
-                                ApkAssetCandidate(
-                                    name = name,
-                                    apiUrl = apiUrl,
-                                    browserUrl = browserUrl,
-                                    sizeBytes = a.optLong("size", 0L),
-                                    sha256Digest = extractSha256Digest(a.optString("digest", ""))
-                                )
-                            )
-                        } else if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-                            checksumApiUrl = apiUrl
-                            checksumBrowserUrl = browserUrl
+                if (!includePreReleases) {
+                    val obj = JSONObject(raw)
+                    val tag = obj.optString("tag_name", "").trim()
+                    parseReleaseObject(obj)
+                        ?: error("Latest release ($tag) has no compatible APK attached yet.")
+                } else {
+                    val arr = JSONArray(raw)
+                    var best: AppReleaseInfo? = null
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val parsed = parseReleaseObject(obj) ?: continue
+                        if (best == null || isRemoteNewer(parsed.versionName, best.versionName)) {
+                            best = parsed
                         }
                     }
+                    best ?: error("No compatible release with an APK found yet.")
                 }
-
-                val chosen = selectBestApkAsset(apkCandidates)
-                require(chosen != null && (chosen.apiUrl.isNotBlank() || chosen.browserUrl.isNotBlank())) {
-                    "Latest release ($tag) has no compatible APK attached yet."
-                }
-                AppReleaseInfo(
-                    tagName = tag,
-                    versionName = version,
-                    releaseNotes = body.ifBlank { "No release notes provided." },
-                    apkName = chosen.name,
-                    assetApiUrl = chosen.apiUrl,
-                    browserDownloadUrl = chosen.browserUrl,
-                    sizeBytes = chosen.sizeBytes,
-                    isNewer = isRemoteNewer(version, BuildConfig.VERSION_NAME),
-                    expectedSha256 = chosen.sha256Digest,
-                    checksumApiUrl = checksumApiUrl,
-                    checksumBrowserUrl = checksumBrowserUrl
-                )
             } finally {
                 conn.disconnect()
             }
@@ -288,14 +311,42 @@ object AppUpdater {
         }.getOrDefault(false)
     }
 
+    private fun parseSemVer(raw: String): Pair<List<Int>, List<String>> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val dashIdx = cleaned.indexOf('-')
+        val corePart = if (dashIdx >= 0) cleaned.substring(0, dashIdx) else cleaned
+        val prePart = if (dashIdx >= 0) cleaned.substring(dashIdx + 1) else ""
+        val core = corePart.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val pre = if (prePart.isBlank()) emptyList() else prePart.split(".").filter { it.isNotBlank() }
+        return core to pre
+    }
+
     fun isRemoteNewer(remote: String, local: String): Boolean {
-        val r = remote.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val l = local.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val max = maxOf(r.size, l.size)
-        for (i in 0 until max) {
-            val rv = r.getOrElse(i) { 0 }
-            val lv = l.getOrElse(i) { 0 }
+        val (rCore, rPre) = parseSemVer(remote)
+        val (lCore, lPre) = parseSemVer(local)
+        val maxCore = maxOf(rCore.size, lCore.size)
+        for (i in 0 until maxCore) {
+            val rv = rCore.getOrElse(i) { 0 }
+            val lv = lCore.getOrElse(i) { 0 }
             if (rv != lv) return rv > lv
+        }
+        // Same numeric core: Stable (no pre-release) > any pre-release (e.g. 1.1.0 > 1.1.0-beta.2)
+        if (rPre.isEmpty() && lPre.isEmpty()) return false
+        if (rPre.isEmpty() && lPre.isNotEmpty()) return true
+        if (rPre.isNotEmpty() && lPre.isEmpty()) return false
+        val maxPre = maxOf(rPre.size, lPre.size)
+        for (i in 0 until maxPre) {
+            if (i >= rPre.size) return false
+            if (i >= lPre.size) return true
+            val rp = rPre[i]
+            val lp = lPre[i]
+            if (rp.equals(lp, ignoreCase = true)) continue
+            val rNum = rp.toIntOrNull()
+            val lNum = lp.toIntOrNull()
+            if (rNum != null && lNum != null) return rNum > lNum
+            if (rNum != null) return false
+            if (lNum != null) return true
+            return rp.lowercase() > lp.lowercase()
         }
         return false
     }

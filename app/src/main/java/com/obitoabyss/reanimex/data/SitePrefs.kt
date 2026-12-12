@@ -69,7 +69,7 @@ data class AppSettings(
     val pipRightAction: String = SitePrefs.PIP_RIGHT_FWD10,
     val pipButtons: List<String> = SitePrefs.DEFAULT_PIP_BUTTONS,
     val autoPipEnabled: Boolean = false,
-    val stackedWebViewLimit: Int = -1, // -1 = Auto (RAM), 0 = Off, 2..8 = Manual
+    val updateChannel: String = SitePrefs.UPDATE_CHANNEL_STABLE,
     val showFloatingSettingsButton: Boolean = true,
     val blurUiEnabled: Boolean = false,
     val fabDockedRight: Boolean = true,
@@ -190,7 +190,7 @@ class SitePrefs(context: Context) {
             pipRightAction = prefs.getString(KEY_PIP_RIGHT_ACTION, PIP_RIGHT_FWD10).takeIf { it == PIP_RIGHT_FWD10 || it == PIP_RIGHT_BACK10 } ?: PIP_RIGHT_FWD10,
             pipButtons = loadPipButtons(),
             autoPipEnabled = prefs.getBoolean(KEY_AUTO_PIP_ENABLED, false),
-            stackedWebViewLimit = prefs.getInt(KEY_STACKED_LIMIT, -1).let { if (it == -1 || it == 0) it else it.coerceIn(2, 8) },
+            updateChannel = prefs.getString(KEY_UPDATE_CHANNEL, UPDATE_CHANNEL_STABLE)?.takeIf { it == UPDATE_CHANNEL_STABLE || it == UPDATE_CHANNEL_BETA } ?: UPDATE_CHANNEL_STABLE,
             showFloatingSettingsButton = prefs.getBoolean(KEY_SHOW_FAB, true),
             blurUiEnabled = prefs.getBoolean(KEY_BLUR_UI_ENABLED, false),
             fabDockedRight = prefs.getBoolean(KEY_FAB_RIGHT, true),
@@ -416,9 +416,9 @@ class SitePrefs(context: Context) {
         return load()
     }
 
-    fun updateStackedWebViewLimit(limit: Int): AppSettings {
-        val safe = if (limit == -1 || limit == 0) limit else limit.coerceIn(2, 8)
-        prefs.edit().putInt(KEY_STACKED_LIMIT, safe).apply()
+    fun updateUpdateChannel(channel: String): AppSettings {
+        val safe = if (channel == UPDATE_CHANNEL_BETA) UPDATE_CHANNEL_BETA else UPDATE_CHANNEL_STABLE
+        prefs.edit().putString(KEY_UPDATE_CHANNEL, safe).apply()
         return load()
     }
 
@@ -690,7 +690,9 @@ class SitePrefs(context: Context) {
         const val PIP_BTN_SKIP85 = "skip85"
         val VALID_PIP_BUTTONS = setOf(PIP_BTN_CC, PIP_BTN_PLAY, PIP_BTN_FWD10, PIP_BTN_BACK10, PIP_BTN_MUTE, PIP_BTN_SKIP85)
         val DEFAULT_PIP_BUTTONS = listOf(PIP_BTN_CC, PIP_BTN_PLAY, PIP_BTN_FWD10)
-        private const val KEY_STACKED_LIMIT = "stacked_webview_limit"
+        const val UPDATE_CHANNEL_STABLE = "stable"
+        const val UPDATE_CHANNEL_BETA = "beta"
+        private const val KEY_UPDATE_CHANNEL = "update_channel"
         private const val KEY_SHOW_FAB = "show_floating_btn"
         private const val KEY_BLUR_UI_ENABLED = "blur_ui_enabled"
         private const val KEY_FAB_RIGHT = "fab_docked_right"

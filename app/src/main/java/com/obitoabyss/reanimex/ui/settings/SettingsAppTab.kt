@@ -199,9 +199,6 @@ internal fun SettingsAppTab(
     val settings = state.settings
     val discordRpcState = state.discordRpcState
     val discordRpcStatusText = state.discordRpcStatusText
-    val deviceRamGb = state.deviceRamGb
-    val autoStackCap = state.autoStackCap
-    val activeStackDepth = state.activeStackDepth
     val isCheckingUpdate = state.isCheckingUpdate
     val isBusy = state.isBusy
     val debugEntries = state.debugEntries
@@ -209,7 +206,7 @@ internal fun SettingsAppTab(
     val onOpenDiscordRpcSettings = actions.onOpenDiscordRpcSettings
     val onSelectDomain = actions.onSelectDomain
     val onRemoveCustomDomain = actions.onRemoveCustomDomain
-    val onUpdateStackedLimit = actions.onUpdateStackedLimit
+    val onUpdateChannel = actions.onUpdateChannel
     val onToggleBlurUi = actions.onToggleBlurUi
     val onUpdateAppLock = actions.onUpdateAppLock
     val onSaveGithubToken = actions.onSaveGithubToken
@@ -490,6 +487,51 @@ internal fun SettingsAppTab(
                 Text("Checks automatically on every app open", color = TextMuted, fontSize = 11.sp)
             }
             Text("Check", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        ReDivider()
+        val isBetaChannel = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("Update Channel", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = if (isBetaChannel) "Early beta builds (returns to Stable on next full release)" else "Tested stable releases",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    SitePrefs.UPDATE_CHANNEL_STABLE to "Stable",
+                    SitePrefs.UPDATE_CHANNEL_BETA to "Beta"
+                ).forEach { (channelId, label) ->
+                    val selected = settings.updateChannel == channelId
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) LimeAccent.copy(alpha = 0.16f) else ObsidianBg)
+                            .border(
+                                1.dp,
+                                if (selected) LimeAccent.copy(alpha = 0.6f) else ObsidianBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { if (!selected) onUpdateChannel(channelId) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) LimeAccent else TextMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
         ReDivider()
         Row(

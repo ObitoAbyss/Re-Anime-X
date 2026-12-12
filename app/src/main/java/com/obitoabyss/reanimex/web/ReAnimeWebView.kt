@@ -67,7 +67,6 @@ class ReAnimeWebController(
     private val onRendererCrashed: () -> Unit = {},
     private val onRequestPip: () -> Unit = {},
     private val onPipStateChanged: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
-    private val onPushStackUrl: (String, Int, String) -> Unit = { _, _, _ -> },
     private val onActiveUserProfileDetected: (String, String) -> Unit = { _, _ -> },
     private val onQueueBackgroundDownload: (String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
     private val onDevToolsTimelineEvent: (String) -> Unit = {},
@@ -431,7 +430,6 @@ class ReAnimeWebController(
         val needsReinstall = oldSettings.hlsPrefetchEnabled != settings.hlsPrefetchEnabled ||
             oldSettings.hlsPreloadMode != settings.hlsPreloadMode ||
             oldSettings.hlsManualSeconds != settings.hlsManualSeconds ||
-            (oldSettings.stackedWebViewLimit != 0) != (settings.stackedWebViewLimit != 0) ||
             SitePrefs.extractHost(oldSettings.activeDomain) != SitePrefs.extractHost(settings.activeDomain)
 
         if (needsReinstall) {
@@ -453,7 +451,6 @@ class ReAnimeWebController(
             put("preloadMode", settings.hlsPreloadMode)
             put("manualSeconds", settings.hlsManualSeconds)
             put("activeDomain", SitePrefs.extractHost(settings.activeDomain))
-            put("stackedNavEnabled", settings.stackedWebViewLimit != 0)
             put("isBackgroundDownloadOnly", isBackgroundDownloadOnly)
             put("downloadQuality", settings.downloadQuality)
         }
@@ -663,14 +660,6 @@ class ReAnimeWebController(
                     val b = obj.optInt("bottom", 0)
                     if (r - l > 20 && b - t > 20) {
                         mainHandler.post { onVideoBoundsChanged(android.graphics.Rect(l, t, r, b)) }
-                    }
-                }
-                "pushStackUrl" -> {
-                    val dest = obj.optString("url", "").trim()
-                    val fromUrl = obj.optString("fromUrl", "").trim()
-                    val sy = obj.optInt("scrollY", 0).coerceAtLeast(0)
-                    if (dest.startsWith("https://")) {
-                        mainHandler.post { onPushStackUrl(dest, sy, fromUrl) }
                     }
                 }
                 "reportActiveUserProfile" -> {
