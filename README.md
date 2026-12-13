@@ -32,22 +32,25 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 
 ## Screenshots
 
+## Screenshots
+
 <div align="center">
 <table>
 <tr>
-<td align="center"><img src="art/screenshots/watch_player.webp" width="195" alt="Watch Page &amp; Player" /><br/><sub><b>Watch Page &amp; Player</b></sub></td>
-<td align="center"><img src="art/screenshots/offline_downloads.webp" width="195" alt="Offline Downloads" /><br/><sub><b>Offline Downloads</b></sub></td>
-<td align="center"><img src="art/screenshots/offline_player.webp" width="195" alt="Offline Player" /><br/><sub><b>Offline Player</b></sub></td>
-<td align="center"><img src="art/screenshots/settings_saved.webp" width="195" alt="Saved Library &amp; Helper" /><br/><sub><b>Saved Library &amp; Helper</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/watch_player.webp" width="195" alt="Watch Page & Player" /><br/><sub><b>Watch Page & Player</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/offline_downloads.webp" width="195" alt="Offline Downloads" /><br/><sub><b>Offline Downloads</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/offline_player.webp" width="195" alt="Offline Player" /><br/><sub><b>Offline Player</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/settings_saved.webp" width="195" alt="Saved Library & Helper" /><br/><sub><b>Saved Library & Helper</b></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="art/screenshots/settings_player.webp" width="195" alt="Player &amp; FastStream" /><br/><sub><b>Player &amp; FastStream</b></sub></td>
-<td align="center"><img src="art/screenshots/settings_app.webp" width="195" alt="App, Privacy &amp; Domains" /><br/><sub><b>App, Privacy &amp; Domains</b></sub></td>
-<td align="center"><img src="art/screenshots/discord_rpc_customize.webp" width="195" alt="Discord RPC Preview" /><br/><sub><b>Discord RPC Preview</b></sub></td>
-<td align="center"><img src="art/screenshots/discord_rpc_privacy.webp" width="195" alt="Discord RPC Privacy" /><br/><sub><b>Discord RPC Privacy</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/settings_player.webp" width="195" alt="Player & FastStream" /><br/><sub><b>Player & FastStream</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/settings_app.webp" width="195" alt="App, Privacy & Domains" /><br/><sub><b>App, Privacy & Domains</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/discord_rpc_customize.webp" width="195" alt="Discord RPC Preview" /><br/><sub><b>Discord RPC Preview</b></sub></td>
+<td width="25%" valign="top" align="center"><img src="art/screenshots/discord_rpc_privacy.webp" width="195" alt="Discord RPC Privacy" /><br/><sub><b>Discord RPC Privacy</b></sub></td>
 </tr>
 </table>
 </div>
+
 
 ## Highlights
 
