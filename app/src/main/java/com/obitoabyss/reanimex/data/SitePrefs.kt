@@ -63,7 +63,6 @@ data class AppSettings(
     val hlsManualUnit: String = SitePrefs.UNIT_MIN, // "sec", "min"
     val hlsCacheLimitMb: Int = 500,
     val hlsCacheRetentionDays: Int = 7, // 0 = Never auto-clear
-    val usbDebuggingEnabled: Boolean = false,
     val devToolsEnabled: Boolean = false,
     val floatingSnapshotEnabled: Boolean = false,
     val pipRightAction: String = SitePrefs.PIP_RIGHT_FWD10,
@@ -184,7 +183,6 @@ class SitePrefs(context: Context) {
             hlsManualUnit = unit,
             hlsCacheLimitMb = prefs.getInt(KEY_HLS_CACHE_LIMIT_MB, 500).coerceIn(100, 8192),
             hlsCacheRetentionDays = prefs.getInt(KEY_HLS_RETENTION_DAYS, 7).coerceIn(0, 90),
-            usbDebuggingEnabled = prefs.getBoolean(KEY_USB_DEBUGGING, false),
             devToolsEnabled = prefs.getBoolean(KEY_DEV_TOOLS, false),
             floatingSnapshotEnabled = prefs.getBoolean(KEY_FLOATING_SNAPSHOT, false),
             pipRightAction = prefs.getString(KEY_PIP_RIGHT_ACTION, PIP_RIGHT_FWD10).takeIf { it == PIP_RIGHT_FWD10 || it == PIP_RIGHT_BACK10 } ?: PIP_RIGHT_FWD10,
@@ -616,7 +614,6 @@ class SitePrefs(context: Context) {
     fun updateFlags(
         adBlockEnabled: Boolean? = null,
         hlsPrefetchEnabled: Boolean? = null,
-        usbDebuggingEnabled: Boolean? = null,
         showFloatingSettingsButton: Boolean? = null,
         devToolsEnabled: Boolean? = null,
         floatingSnapshotEnabled: Boolean? = null,
@@ -625,7 +622,6 @@ class SitePrefs(context: Context) {
         prefs.edit().apply {
             adBlockEnabled?.let { putBoolean(KEY_ADBLOCK, it) }
             hlsPrefetchEnabled?.let { putBoolean(KEY_HLS_PREFETCH, it) }
-            usbDebuggingEnabled?.let { putBoolean(KEY_USB_DEBUGGING, it) }
             showFloatingSettingsButton?.let { putBoolean(KEY_SHOW_FAB, it) }
             devToolsEnabled?.let { putBoolean(KEY_DEV_TOOLS, it) }
             floatingSnapshotEnabled?.let { putBoolean(KEY_FLOATING_SNAPSHOT, it) }
@@ -674,7 +670,6 @@ class SitePrefs(context: Context) {
         private const val KEY_HLS_MANUAL_UNIT = "hls_manual_unit"
         private const val KEY_HLS_CACHE_LIMIT_MB = "hls_cache_limit_mb"
         private const val KEY_HLS_RETENTION_DAYS = "hls_retention_days"
-        private const val KEY_USB_DEBUGGING = "usb_debugging_enabled"
         private const val KEY_DEV_TOOLS = "dev_tools_enabled"
         private const val KEY_FLOATING_SNAPSHOT = "floating_snapshot_enabled"
         private const val KEY_PIP_RIGHT_ACTION = "pip_right_action"

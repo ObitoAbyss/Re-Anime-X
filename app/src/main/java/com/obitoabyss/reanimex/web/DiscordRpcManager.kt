@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import android.webkit.CookieManager
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import java.net.URLEncoder
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -77,6 +80,16 @@ data class DiscordRpcPreviewData(
     val totalLabel: String,
     val buttons: List<Pair<String, String>>,
     val hiddenReason: String? = null
+)
+
+data class RpcAnimeSearchResult(
+    val animeId: String,
+    val title: String,
+    val romajiTitle: String = "",
+    val posterUrl: String = "",
+    val format: String = "",
+    val seasonYear: Int = 0,
+    val episodes: Int = 0
 )
 
 class DiscordRpcManager(
@@ -801,11 +814,109 @@ class DiscordRpcManager(
         }.getOrNull()
     }
 
+    suspend fun searchSiteAnime(
+        baseUrl: String,
+        query: String,
+        userAgent: String = ""
+    ): Result<List<RpcAnimeSearchResult>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext Result.success(emptyList())
+        runCatching {
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val encodedQ = URLEncoder.encode(trimmed, "UTF-8")
+            val url = "$cleanBase/api/v1/search?limit=8&typeahead=1&q=$encodedQ"
+            val cookie = runCatching { CookieManager.getInstance().getCookie(cleanBase).orEmpty() }.getOrDefault("")
+            val ua = userAgent.trim().ifBlank {
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+            }
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("Referer", "$cleanBase/home")
+                .header("User-Agent", ua)
+                .get()
+            if (cookie.isNotBlank()) {
+                reqBuilder.header("Cookie", cookie)
+            }
+            restClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code}")
+                }
+                val raw = resp.body?.string().orEmpty()
+                val arr = JSONObject(raw).optJSONArray("results") ?: JSONArray()
+                val out = ArrayList<RpcAnimeSearchResult>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val animeId = obj.optString("anime_id", "").trim()
+                    if (animeId.isBlank()) continue
+                    val titleObj = obj.optJSONObject("title")
+                    val english = titleObj?.optString("english", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                    val romaji = titleObj?.optString("romaji", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                    val preferred = titleObj?.optString("user_preferred", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                    val nativeTitle = titleObj?.optString("native", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                    val displayTitle = english.ifBlank { romaji }.ifBlank { preferred }.ifBlank { nativeTitle }.ifBlank { animeId }
+                    val coverObj = obj.optJSONObject("cover_image")
+                    val posterUrl = coverObj?.optString("medium", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                        .ifBlank { coverObj?.optString("large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
+                        .ifBlank { coverObj?.optString("extra_large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
+                    val format = obj.optString("format", "").trim().takeUnless { it == "null" }.orEmpty()
+                    val seasonYear = obj.optInt("season_year", 0)
+                    val episodes = obj.optInt("episodes", 0)
+                    out.add(
+                        RpcAnimeSearchResult(
+                            animeId = animeId,
+                            title = displayTitle,
+                            romajiTitle = romaji,
+                            posterUrl = posterUrl,
+                            format = format,
+                            seasonYear = seasonYear,
+                            episodes = episodes
+                        )
+                    )
+                }
+                out
+            }
+        }.onFailure { err ->
+            logger.warn("RPC", "Site anime search failed for '$trimmed': ${err.message}")
+        }
+    }
+
     companion object {
+        private const val ENTRY_DELIMITER = "::"
         private val TERMINAL_AUTH_CODES = setOf(4004, 4010, 4011, 4012, 4013, 4014)
         private val NSFW_KEYWORDS = listOf(
             "hentai", "ecchi", "18+", "r+", "rx", "erotica", "nsfw", "adult", "smut", "uncensored"
         )
+
+        fun formatListEntry(title: String, slug: String): String {
+            val cleanTitle = title.trim().replace(ENTRY_DELIMITER, " ")
+            val cleanSlug = slug.trim()
+            return if (cleanSlug.isNotBlank()) "$cleanTitle$ENTRY_DELIMITER$cleanSlug" else cleanTitle
+        }
+
+        fun displayTitleForEntry(entry: String): String {
+            val idx = entry.lastIndexOf(ENTRY_DELIMITER)
+            return if (idx > 0) entry.substring(0, idx).trim().ifBlank { entry.trim() } else entry.trim()
+        }
+
+        fun slugForEntry(entry: String): String {
+            val idx = entry.lastIndexOf(ENTRY_DELIMITER)
+            return if (idx >= 0) entry.substring(idx + ENTRY_DELIMITER.length).trim() else ""
+        }
+
+        fun listContainsAnime(list: List<String>, animeId: String, title: String): Boolean {
+            val cleanSlug = animeId.trim()
+            val normSlug = normalizeSlugKey(cleanSlug)
+            val normTitle = normalizeSlugKey(title)
+            return list.any { entry ->
+                val eSlug = slugForEntry(entry)
+                val eTitle = displayTitleForEntry(entry)
+                (cleanSlug.isNotBlank() && eSlug.isNotBlank() &&
+                    (eSlug.equals(cleanSlug, ignoreCase = true) ||
+                        (normSlug.isNotBlank() && normalizeSlugKey(eSlug) == normSlug))) ||
+                    (normTitle.isNotBlank() && normalizeSlugKey(eTitle) == normTitle)
+            }
+        }
 
         fun normalizeSlugKey(raw: String): String {
             return raw.trim()
@@ -816,10 +927,23 @@ class DiscordRpcManager(
         }
 
         fun matchesListEntry(pb: RpcPlaybackState, entry: String): Boolean {
-            val cleanEntry = normalizeSlugKey(entry)
+            val rawEntry = entry.trim()
+            if (rawEntry.isBlank()) return false
+            val entrySlug = slugForEntry(rawEntry)
+            val entryTitle = displayTitleForEntry(rawEntry)
+
+            val pbSlug = pb.slug.trim()
+            if (entrySlug.isNotBlank() && pbSlug.isNotBlank()) {
+                if (pbSlug.equals(entrySlug, ignoreCase = true)) return true
+                val normPbSlug = normalizeSlugKey(pbSlug)
+                val normEntrySlug = normalizeSlugKey(entrySlug)
+                if (normEntrySlug.isNotBlank() && normPbSlug == normEntrySlug) return true
+            }
+
+            val cleanEntry = normalizeSlugKey(entryTitle)
             if (cleanEntry.isBlank()) return false
             val normTitle = normalizeSlugKey(pb.title)
-            val normSlug = normalizeSlugKey(pb.slug)
+            val normSlug = normalizeSlugKey(pbSlug)
             return normTitle == cleanEntry ||
                 normSlug == cleanEntry ||
                 (cleanEntry.length >= 4 && (normTitle.contains(cleanEntry) || normSlug.contains(cleanEntry)))

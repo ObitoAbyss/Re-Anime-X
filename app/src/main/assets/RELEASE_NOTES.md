@@ -1,5 +1,14 @@
-# Re:anime X v1.0.2
+# Re:anime X v1.0.3
+
+### Features
+- Connected Discord RPC **Exclude List** and **Allow List** directly to Re:ANIME's native live search (`/api/v1/search`) with cover art, format/year/episode details, and one-tap Add/Remove picking.
 
 ### Bug Fixes
-- Fixed Picture-in-Picture (PiP) freezing on the page header instead of showing the video player on Android 12–16 by preventing `onPause()` from pausing the WebView while PiP is active or armed to auto-enter.
-- Explicitly resume WebView timers and rendering upon entering PiP so the video-only PiP layout repaints immediately, while still pausing the WebView in `onStop()` when backgrounded without PiP.
+- Fixed Auto-PiP stopping after expanding a Picture-in-Picture window and minimizing again by cleanly re-arming `PictureInPictureParams` in `onResume()` and after PiP exit transitions settle.
+- Fixed Discord RPC Exclude/Allow List missing matches across English/Romaji/short titles by matching exact Re:ANIME anime slugs (`anime_id`) with backward-compatible normalized title fallback.
+
+### UI / Polish
+- Removed USB WebView Debugging completely from the app and Settings.
+- Cleaned up public Settings by removing the unused Private Repo Token field in Updates and locking Discord RPC to the default Application ID.
+- Replaced the public Developer menu with a clean **Diagnostics & Logs** page (`Full Debug Mode`, `Live Logs`, `Share .txt`, `Copy`, `Clear`) for easier bug reporting.
+- Added an **App Version** row in `About` with an Android-style 7-tap rapid unlock (500ms window) for hidden Developer Options (`Floating SNAP Pill`, `DevTools`, `Force OkHttp Fallback`, and a one-tap `Hide Dev Options` reset).

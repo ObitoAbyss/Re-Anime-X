@@ -55,6 +55,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,8 +86,10 @@ import com.obitoabyss.reanimex.ui.theme.TextMuted
 import com.obitoabyss.reanimex.ui.theme.TextPrimary
 import com.obitoabyss.reanimex.web.DiscordRpcConnectionState
 import com.obitoabyss.reanimex.web.DiscordRpcManager
+import com.obitoabyss.reanimex.web.RpcAnimeSearchResult
 import com.obitoabyss.reanimex.web.RpcPlaybackState
 import com.obitoabyss.reanimex.web.RpcSource
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val DiscordCardBg = Color(0xFF111214)
@@ -105,6 +108,7 @@ fun DiscordRpcSettingsSheet(
     onUpdateConfig: (DiscordRpcConfig) -> Unit,
     onOpenDiscordLogin: () -> Unit,
     onDisconnect: () -> Unit,
+    onSearchAnime: suspend (String) -> Result<List<RpcAnimeSearchResult>> = { Result.success(emptyList()) },
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -119,8 +123,33 @@ fun DiscordRpcSettingsSheet(
     var btn2LabelInput by remember(config.button2Label) { mutableStateOf(config.button2Label) }
     var btn2UrlInput by remember(config.button2Url) { mutableStateOf(config.button2Url) }
     var listEntryInput by remember { mutableStateOf("") }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var appIdInput by remember(config.applicationId) { mutableStateOf(config.applicationId) }
+    var searchResults by remember { mutableStateOf<List<RpcAnimeSearchResult>>(emptyList()) }
+    var isSearchingAnime by remember { mutableStateOf(false) }
+    var searchErrorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(listEntryInput) {
+        val q = listEntryInput.trim()
+        if (q.length < 2) {
+            searchResults = emptyList()
+            isSearchingAnime = false
+            searchErrorText = null
+            return@LaunchedEffect
+        }
+        isSearchingAnime = true
+        searchErrorText = null
+        delay(300L)
+        onSearchAnime(q)
+            .onSuccess { list ->
+                searchResults = list
+                searchErrorText = null
+            }
+            .onFailure {
+                searchResults = emptyList()
+                searchErrorText = "Search unavailable — tap Add to enter manually"
+            }
+        isSearchingAnime = false
+    }
+
 
     val samplePlayback = remember(activePlayback) {
         if (activePlayback != null && activePlayback.source != RpcSource.BROWSING) {
@@ -480,36 +509,7 @@ fun DiscordRpcSettingsSheet(
                             }
                         }
 
-                        RpcSectionCard("Advanced", Icons.Outlined.Build) {
-                            Text(
-                                text = if (showAdvanced) "Hide Application ID" else "Application ID: ${config.applicationId} (tap to edit)",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.clickable { showAdvanced = !showAdvanced }
-                            )
-                            if (showAdvanced) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ReInput(
-                                        value = appIdInput,
-                                        onValueChange = { appIdInput = it },
-                                        placeholder = DiscordRpcConfig.DEFAULT_APP_ID,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    ReButton(
-                                        text = "Save",
-                                        primary = true,
-                                        onClick = {
-                                            val safe = appIdInput.trim().ifBlank { DiscordRpcConfig.DEFAULT_APP_ID }
-                                            onUpdateConfig(config.copy(applicationId = safe))
-                                        }
-                                    )
-                                }
-                            }
-                        }
+
                     }
 
                     // TAB 1: CUSTOMIZE (Appearance & Buttons)
@@ -749,7 +749,7 @@ fun DiscordRpcSettingsSheet(
                                         val updated = if (alreadyInList) {
                                             targetList.filterNot { DiscordRpcManager.matchesListEntry(activePlayback, it) }
                                         } else {
-                                            targetList + activePlayback.title.trim()
+                                            targetList + DiscordRpcManager.formatListEntry(activePlayback.title, activePlayback.slug)
                                         }
                                         onUpdateConfig(
                                             if (isAllowMode) config.copy(allowedTitles = updated)
@@ -817,7 +817,7 @@ fun DiscordRpcSettingsSheet(
                                 ReInput(
                                     value = listEntryInput,
                                     onValueChange = { listEntryInput = it },
-                                    placeholder = if (isAllowMode) "Add allowed anime title..." else "Add excluded anime title...",
+                                    placeholder = if (isAllowMode) "Search Re:ANIME to allow..." else "Search Re:ANIME to exclude...",
                                     modifier = Modifier.weight(1f)
                                 )
                                 ReButton(
@@ -825,7 +825,11 @@ fun DiscordRpcSettingsSheet(
                                     primary = true,
                                     onClick = {
                                         val entry = listEntryInput.trim()
-                                        if (entry.isNotBlank() && activeList.none { it.equals(entry, ignoreCase = true) }) {
+                                        if (entry.isNotBlank() && activeList.none {
+                                                DiscordRpcManager.displayTitleForEntry(it).equals(entry, ignoreCase = true) ||
+                                                    it.equals(entry, ignoreCase = true)
+                                            }
+                                        ) {
                                             val next = activeList + entry
                                             onUpdateConfig(
                                                 if (isAllowMode) config.copy(allowedTitles = next)
@@ -835,6 +839,135 @@ fun DiscordRpcSettingsSheet(
                                         }
                                     }
                                 )
+                            }
+
+                            if (listEntryInput.trim().length >= 2) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (LocalBlurUiEnabled.current) Color(0x66080A10) else ObsidianSurface)
+                                        .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                                        .padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    when {
+                                        isSearchingAnime -> {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier.fillMaxWidth().height(2.dp),
+                                                color = LimeAccent,
+                                                trackColor = ObsidianBorder
+                                            )
+                                            Text(
+                                                text = "Searching Re:ANIME...",
+                                                color = TextMuted,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                        searchErrorText != null -> {
+                                            Text(
+                                                text = searchErrorText.orEmpty(),
+                                                color = TextMuted,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                        searchResults.isEmpty() -> {
+                                            Text(
+                                                text = "No matching anime found — tap Add to enter manually.",
+                                                color = TextMuted,
+                                                fontSize = 10.5.sp
+                                            )
+                                        }
+                                        else -> {
+                                            searchResults.forEachIndexed { idx, anime ->
+                                                val alreadyAdded = DiscordRpcManager.listContainsAnime(
+                                                    activeList,
+                                                    anime.animeId,
+                                                    anime.title
+                                                )
+                                                val metaParts = buildList {
+                                                    if (anime.format.isNotBlank()) add(anime.format)
+                                                    if (anime.seasonYear > 0) add(anime.seasonYear.toString())
+                                                    if (anime.episodes > 0) add("${anime.episodes} ep")
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            val next = if (alreadyAdded) {
+                                                                activeList.filterNot { existing ->
+                                                                    val eSlug = DiscordRpcManager.slugForEntry(existing)
+                                                                    val eTitle = DiscordRpcManager.displayTitleForEntry(existing)
+                                                                    (eSlug.isNotBlank() && eSlug.equals(anime.animeId, ignoreCase = true)) ||
+                                                                        DiscordRpcManager.normalizeSlugKey(eTitle) == DiscordRpcManager.normalizeSlugKey(anime.title)
+                                                                }
+                                                            } else {
+                                                                activeList + DiscordRpcManager.formatListEntry(anime.title, anime.animeId)
+                                                            }
+                                                            onUpdateConfig(
+                                                                if (isAllowMode) config.copy(allowedTitles = next)
+                                                                else config.copy(excludedTitles = next)
+                                                            )
+                                                        }
+                                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    AsyncRemoteImage(
+                                                        url = anime.posterUrl,
+                                                        fallbackText = anime.title,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        modifier = Modifier.size(width = 32.dp, height = 46.dp)
+                                                    )
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = anime.title,
+                                                            color = TextPrimary,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (metaParts.isNotEmpty()) {
+                                                            Text(
+                                                                text = metaParts.joinToString(" • "),
+                                                                color = TextMuted,
+                                                                fontSize = 10.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(if (alreadyAdded) Color(0x229BF63D) else LimeAccent)
+                                                            .border(
+                                                                1.dp,
+                                                                if (alreadyAdded) LimeAccent.copy(alpha = 0.55f) else LimeAccent,
+                                                                RoundedCornerShape(999.dp)
+                                                            )
+                                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = if (alreadyAdded) "Added" else "Add",
+                                                            color = if (alreadyAdded) LimeAccent else Color(0xFF0A0C10),
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                                if (idx < searchResults.lastIndex) {
+                                                    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.5f), thickness = 0.5.dp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (activeList.isEmpty()) {
@@ -859,7 +992,7 @@ fun DiscordRpcSettingsSheet(
                                                 .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
                                         ) {
                                             Text(
-                                                text = item,
+                                                text = DiscordRpcManager.displayTitleForEntry(item),
                                                 color = TextPrimary,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,

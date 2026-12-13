@@ -1,6 +1,7 @@
 package com.obitoabyss.reanimex.ui.settings
 
 import android.content.Intent
+import android.widget.Toast
 import android.graphics.Bitmap
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.runtime.produceState
@@ -209,17 +210,18 @@ internal fun SettingsAppTab(
     val onUpdateChannel = actions.onUpdateChannel
     val onToggleBlurUi = actions.onToggleBlurUi
     val onUpdateAppLock = actions.onUpdateAppLock
-    val onSaveGithubToken = actions.onSaveGithubToken
     val onCheckUpdates = actions.onCheckUpdates
     val onShowCurrentChangelog = actions.onShowCurrentChangelog
     val onOpenBatterySettings = actions.onOpenBatterySettings
     val onUpdateFlags = actions.onUpdateFlags
 
+    val localCtx = LocalContext.current
     var appLockPinInput by remember(settings.appLockPin) { mutableStateOf(settings.appLockPin) }
     var showCustomDomainField by remember { mutableStateOf(false) }
-    var showTokenField by remember { mutableStateOf(false) }
     var customDomainInput by remember { mutableStateOf("") }
-    var githubTokenInput by remember(settings.githubUpdateToken) { mutableStateOf(settings.githubUpdateToken) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastVersionTapMs by remember { mutableStateOf(0L) }
+    var activeToast by remember { mutableStateOf<Toast?>(null) }
 
     var showDeveloperSheet by remember { mutableStateOf(false) }
     LaunchedEffect(showDeveloperSheet) {
@@ -548,51 +550,10 @@ internal fun SettingsAppTab(
             }
             Text("Open", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-        ReDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showTokenField = !showTokenField }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = if (settings.githubUpdateToken.isNotBlank()) "Private Repo Token (Configured)" else "Private Repo Token (Optional)",
-                color = TextMuted,
-                fontSize = 12.sp
-            )
-            Icon(
-                if (showTokenField) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = "Toggle Token",
-                tint = TextMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-        AnimatedVisibility(visible = showTokenField) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ReInput(
-                    value = githubTokenInput,
-                    onValueChange = { githubTokenInput = it },
-                    placeholder = "GitHub Read-Only Token",
-                    modifier = Modifier.weight(1f)
-                )
-                ReButton("Save", primary = true) {
-                    onSaveGithubToken(githubTokenInput)
-                    showTokenField = false
-                }
-            }
-        }
     }
 
-    // Proper Developer Sub-Settings Option (above About)
-    ReSection("Developer", Icons.Outlined.OutlinedBuild) {
+    // Public Diagnostics & Logs (plus hidden Developer Options once 7-tap unlocked)
+    ReSection("Diagnostics", Icons.Outlined.OutlinedBuild) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -602,29 +563,31 @@ internal fun SettingsAppTab(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Developer Options", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("Diagnostics & Logs", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (settings.devToolsEnabled) "Debug logs (${debugEntries.size}), DevTools, OkHttp fallback" else "DevTools, USB debugging & verbose logs",
+                    text = if (settings.devToolsEnabled) "Live logs (${debugEntries.size}) & Developer Options" else "Full debug mode & live logs (${debugEntries.size})",
                     color = TextMuted,
                     fontSize = 11.sp
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (settings.devToolsEnabled) LimeAccent.copy(alpha = 0.16f) else ObsidianBg)
-                        .border(1.dp, if (settings.devToolsEnabled) LimeAccent.copy(alpha = 0.4f) else ObsidianBorder, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = if (settings.devToolsEnabled) "ON" else "OFF",
-                        color = if (settings.devToolsEnabled) LimeAccent else TextMuted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (settings.devToolsEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(LimeAccent.copy(alpha = 0.16f))
+                            .border(1.dp, LimeAccent.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "DEV",
+                            color = LimeAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-                Icon(Icons.Outlined.ChevronRight, contentDescription = "Open Developer", tint = TextMuted, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.ChevronRight, contentDescription = "Open Diagnostics", tint = TextMuted, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -656,6 +619,44 @@ internal fun SettingsAppTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable {
+                    fun showQuickToast(msg: String) {
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(localCtx, msg, Toast.LENGTH_SHORT).also { it.show() }
+                    }
+                    if (settings.devToolsEnabled) {
+                        showQuickToast("Developer Options already unlocked")
+                    } else {
+                        val now = System.currentTimeMillis()
+                        versionTapCount = if (now - lastVersionTapMs <= 500L) versionTapCount + 1 else 1
+                        lastVersionTapMs = now
+                        val remaining = 7 - versionTapCount
+                        when {
+                            remaining <= 0 -> {
+                                versionTapCount = 0
+                                onUpdateFlags(null, null, null, true, null)
+                                showQuickToast("Developer Options unlocked")
+                            }
+                            remaining in 1..3 -> {
+                                showQuickToast("$remaining ${if (remaining == 1) "step" else "steps"} away from Developer Options")
+                            }
+                        }
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("App Version", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text("Re:anime X v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", color = TextMuted, fontSize = 11.sp)
+            }
+            Text("v${BuildConfig.VERSION_NAME}", color = TextMuted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+        ReDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -681,6 +682,7 @@ internal fun DeveloperSubPage(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val localCtx = LocalContext.current
     var logsExpanded by remember { mutableStateOf(true) }
     Column(
         modifier = Modifier
@@ -706,8 +708,12 @@ internal fun DeveloperSubPage(
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = TextPrimary, modifier = Modifier.size(16.dp))
             }
             Column {
-                Text("Developer", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text("DevTools, OkHttp fallback & scrollable live logs", color = TextMuted, fontSize = 11.sp)
+                Text("Diagnostics & Logs", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (settings.devToolsEnabled) "Live logs & unlocked Developer Options" else "Verbose debug mode & scrollable live logs",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
             }
         }
 
@@ -717,62 +723,59 @@ internal fun DeveloperSubPage(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            ReSection("Developer Controls", Icons.Outlined.OutlinedBuild) {
+            ReSection("Debug Logging", Icons.Outlined.OutlinedBuild) {
                 ReToggleRow(
-                    title = "Developer Mode",
-                    subtitle = "Enables Record/Export DevTools & debug controls.",
-                    checked = settings.devToolsEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdateFlags(null, null, null, enabled, if (!enabled) false else null)
-                    }
+                    title = "Full Debug Mode",
+                    subtitle = "Verbose logs (2,000 lines, ms timestamps, threads, redacted tokens)",
+                    checked = settings.fullDebugModeEnabled,
+                    onCheckedChange = onToggleFullDebugMode
                 )
-                AnimatedVisibility(visible = settings.devToolsEnabled) {
-                    Column {
-                        ReDivider()
-                        ReToggleRow(
-                            title = "Floating Record / SNAP Pill",
-                            subtitle = "Tap to start/stop recording timeline & export CSS/API/DOM",
-                            checked = settings.floatingSnapshotEnabled,
-                            onCheckedChange = { onUpdateFlags(null, null, null, null, it) }
-                        )
-                        ReDivider()
-                        ReToggleRow(
-                            title = "USB WebView Debugging",
-                            subtitle = "Inspect via chrome://inspect over ADB",
-                            checked = settings.usbDebuggingEnabled,
-                            onCheckedChange = { onUpdateFlags(null, null, it, null, null) }
-                        )
-                        ReDivider()
-                        ReToggleRow(
-                            title = "Full Debug Mode",
-                            subtitle = "Verbose logs (2,000 lines, ms timestamps, threads, redacted tokens)",
-                            checked = settings.fullDebugModeEnabled,
-                            onCheckedChange = onToggleFullDebugMode
-                        )
-                        ReDivider()
-                        ReToggleRow(
-                            title = "Force OkHttp Fallback (Debug)",
-                            subtitle = "Route all Built-In HLS fetches through direct OkHttp fallback for testing",
-                            checked = settings.forceLocalProxyDebug,
-                            onCheckedChange = onToggleForceLocalProxyDebug
-                        )
-                        ReDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ReButton("DevTools", true, modifier = Modifier.weight(1f), onClick = onOpenDevToolsExporter)
-                            ReButton("Share .txt", false, onClick = onExportDebugLogFile)
-                            ReButton("Copy", false, onClick = onCopyDebugLogs)
-                            ReButton("Clear", false, onClick = onClearDebugLogs)
+                ReDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReButton("Share .txt", true, modifier = Modifier.weight(1f), onClick = onExportDebugLogFile)
+                    ReButton("Copy", false, modifier = Modifier.weight(1f), onClick = onCopyDebugLogs)
+                    ReButton("Clear", false, onClick = onClearDebugLogs)
+                }
+            }
+
+            if (settings.devToolsEnabled) {
+                ReSection("Developer Options", Icons.Outlined.OutlinedBuild) {
+                    ReToggleRow(
+                        title = "Floating Record / SNAP Pill",
+                        subtitle = "Tap to start/stop recording timeline & export CSS/API/DOM",
+                        checked = settings.floatingSnapshotEnabled,
+                        onCheckedChange = { onUpdateFlags(null, null, null, null, it) }
+                    )
+                    ReDivider()
+                    ReToggleRow(
+                        title = "Force OkHttp Fallback (Debug)",
+                        subtitle = "Route all Built-In HLS fetches through direct OkHttp fallback for testing",
+                        checked = settings.forceLocalProxyDebug,
+                        onCheckedChange = onToggleForceLocalProxyDebug
+                    )
+                    ReDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReButton("DevTools", true, modifier = Modifier.weight(1f), onClick = onOpenDevToolsExporter)
+                        ReButton("Hide Dev Options", false, modifier = Modifier.weight(1f)) {
+                            onToggleForceLocalProxyDebug(false)
+                            onUpdateFlags(null, null, null, false, false)
+                            Toast.makeText(localCtx, "Developer Options hidden", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
             }
 
-            if (settings.devToolsEnabled) {
+            run {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

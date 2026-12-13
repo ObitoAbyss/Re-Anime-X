@@ -1186,6 +1186,19 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun rearmAutoPipSafely() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            runCatching {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAutoEnterEnabled(false)
+                        .build()
+                )
+            }
+        }
+        updatePipParamsSafely()
+    }
+
     private fun enterTruePip() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
@@ -1504,7 +1517,6 @@ class MainActivity : FragmentActivity() {
 
         sitePrefs = SitePrefs(applicationContext)
         val initialSettings = sitePrefs.load()
-        WebView.setWebContentsDebuggingEnabled(initialSettings.usbDebuggingEnabled)
 
         adBlocker = AdBlocker(applicationContext)
         debugLogger = DebugLogger(applicationContext)
@@ -1695,7 +1707,7 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        debugLogger.log("APP", "Re:anime X started (USB Inspect=${initialSettings.usbDebuggingEnabled})")
+        debugLogger.log("APP", "Re:anime X started")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !sitePrefs.hasAskedNotifPermission()) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -3049,6 +3061,11 @@ class MainActivity : FragmentActivity() {
                         discordRpcManager.updateConfig(updated.discordRpc)
                         statusMessage = "Disconnected Discord Rich Presence."
                     },
+                    onSearchAnime = { query ->
+                        val baseUrl = SitePrefs.baseUrlFor(settings.activeDomain).trimEnd('/')
+                        val ua = runCatching { webView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+                        discordRpcManager.searchSiteAnime(baseUrl, query, ua)
+                    },
                     onBack = { showDiscordRpcSettings = false }
                 )
             }
@@ -3124,19 +3141,14 @@ class MainActivity : FragmentActivity() {
                         settings = updated
                         loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                     },
-                    onUpdateFlags = { adBlock, hlsPrefetch, usbDebug, devTools, floatingSnap ->
+                    onUpdateFlags = { adBlock, hlsPrefetch, _, devTools, floatingSnap ->
                         val updated = sitePrefs.updateFlags(
                             adBlockEnabled = adBlock,
                             hlsPrefetchEnabled = hlsPrefetch,
-                            usbDebuggingEnabled = usbDebug,
                             devToolsEnabled = devTools,
                             floatingSnapshotEnabled = floatingSnap
                         )
                         settings = updated
-                        if (usbDebug != null) {
-                            WebView.setWebContentsDebuggingEnabled(updated.usbDebuggingEnabled)
-                            statusMessage = if (updated.usbDebuggingEnabled) "USB WebView Inspect enabled." else "USB WebView Inspect disabled."
-                        }
                         val needsReload = adBlock != null || hlsPrefetch != null
                         activeController?.updateSettings(updated, reloadPage = needsReload)
                         if (needsReload) {
@@ -4177,6 +4189,11 @@ class MainActivity : FragmentActivity() {
             }, 140L)
         } else {
             updatePipParamsSafely()
+            mainHandler.postDelayed({
+                if (!isInPictureInPictureMode && !isInPipModeState.value && !isDestroyed) {
+                    rearmAutoPipSafely()
+                }
+            }, 350L)
         }
     }
 
@@ -4227,6 +4244,7 @@ class MainActivity : FragmentActivity() {
             )
             if (!isInPipModeState.value) {
                 activeController?.dispatchPipCommand("REANIMEX_PIP_MODE", false)
+                rearmAutoPipSafely()
             }
         }
         if (::aniyomiExtensionManager.isInitialized) {
