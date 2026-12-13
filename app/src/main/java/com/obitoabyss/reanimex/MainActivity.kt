@@ -3062,9 +3062,14 @@ class MainActivity : FragmentActivity() {
                         statusMessage = "Disconnected Discord Rich Presence."
                     },
                     onSearchAnime = { query ->
-                        val baseUrl = SitePrefs.baseUrlFor(settings.activeDomain).trimEnd('/')
-                        val ua = runCatching { webView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
-                        discordRpcManager.searchSiteAnime(baseUrl, query, ua)
+                        val wvJson = activeController?.fetchSiteSearchJson(query)
+                        if (!wvJson.isNullOrBlank()) {
+                            runCatching { DiscordRpcManager.parseSearchResultsJson(wvJson) }
+                        } else {
+                            val baseUrl = SitePrefs.baseUrlFor(settings.activeDomain).trimEnd('/')
+                            val ua = runCatching { webView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+                            discordRpcManager.searchSiteAnime(baseUrl, query, ua)
+                        }
                     },
                     onBack = { showDiscordRpcSettings = false }
                 )

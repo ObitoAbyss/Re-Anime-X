@@ -843,38 +843,7 @@ class DiscordRpcManager(
                     throw IllegalStateException("HTTP ${resp.code}")
                 }
                 val raw = resp.body?.string().orEmpty()
-                val arr = JSONObject(raw).optJSONArray("results") ?: JSONArray()
-                val out = ArrayList<RpcAnimeSearchResult>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val animeId = obj.optString("anime_id", "").trim()
-                    if (animeId.isBlank()) continue
-                    val titleObj = obj.optJSONObject("title")
-                    val english = titleObj?.optString("english", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
-                    val romaji = titleObj?.optString("romaji", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
-                    val preferred = titleObj?.optString("user_preferred", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
-                    val nativeTitle = titleObj?.optString("native", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
-                    val displayTitle = english.ifBlank { romaji }.ifBlank { preferred }.ifBlank { nativeTitle }.ifBlank { animeId }
-                    val coverObj = obj.optJSONObject("cover_image")
-                    val posterUrl = coverObj?.optString("medium", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
-                        .ifBlank { coverObj?.optString("large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
-                        .ifBlank { coverObj?.optString("extra_large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
-                    val format = obj.optString("format", "").trim().takeUnless { it == "null" }.orEmpty()
-                    val seasonYear = obj.optInt("season_year", 0)
-                    val episodes = obj.optInt("episodes", 0)
-                    out.add(
-                        RpcAnimeSearchResult(
-                            animeId = animeId,
-                            title = displayTitle,
-                            romajiTitle = romaji,
-                            posterUrl = posterUrl,
-                            format = format,
-                            seasonYear = seasonYear,
-                            episodes = episodes
-                        )
-                    )
-                }
-                out
+                parseSearchResultsJson(raw)
             }
         }.onFailure { err ->
             logger.warn("RPC", "Site anime search failed for '$trimmed': ${err.message}")
@@ -883,6 +852,41 @@ class DiscordRpcManager(
 
     companion object {
         private const val ENTRY_DELIMITER = "::"
+
+        fun parseSearchResultsJson(raw: String): List<RpcAnimeSearchResult> {
+            val arr = JSONObject(raw).optJSONArray("results") ?: JSONArray()
+            val out = ArrayList<RpcAnimeSearchResult>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val animeId = obj.optString("anime_id", "").trim()
+                if (animeId.isBlank()) continue
+                val titleObj = obj.optJSONObject("title")
+                val english = titleObj?.optString("english", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                val romaji = titleObj?.optString("romaji", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                val preferred = titleObj?.optString("user_preferred", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                val nativeTitle = titleObj?.optString("native", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                val displayTitle = english.ifBlank { romaji }.ifBlank { preferred }.ifBlank { nativeTitle }.ifBlank { animeId }
+                val coverObj = obj.optJSONObject("cover_image")
+                val posterUrl = coverObj?.optString("medium", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty()
+                    .ifBlank { coverObj?.optString("large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
+                    .ifBlank { coverObj?.optString("extra_large", "")?.trim().orEmpty().takeUnless { it == "null" }.orEmpty() }
+                val format = obj.optString("format", "").trim().takeUnless { it == "null" }.orEmpty()
+                val seasonYear = obj.optInt("season_year", 0)
+                val episodes = obj.optInt("episodes", 0)
+                out.add(
+                    RpcAnimeSearchResult(
+                        animeId = animeId,
+                        title = displayTitle,
+                        romajiTitle = romaji,
+                        posterUrl = posterUrl,
+                        format = format,
+                        seasonYear = seasonYear,
+                        episodes = episodes
+                    )
+                )
+            }
+            return out
+        }
         private val TERMINAL_AUTH_CODES = setOf(4004, 4010, 4011, 4012, 4013, 4014)
         private val NSFW_KEYWORDS = listOf(
             "hentai", "ecchi", "18+", "r+", "rx", "erotica", "nsfw", "adult", "smut", "uncensored"

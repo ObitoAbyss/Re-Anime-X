@@ -38,6 +38,11 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.SequenceInputStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 data class BatchDownloadItem(
@@ -117,6 +122,7 @@ class ReAnimeWebController(
     private var playerScriptHandler: ScriptHandler? = null
     private var webViewRef: WebView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingRpcSearches = ConcurrentHashMap<String, CompletableDeferred<String>>()
 
     private val rawPlayerJs: String by lazy {
         runCatching {
@@ -184,6 +190,59 @@ class ReAnimeWebController(
                 sp.getString("status_map_json", "{}").orEmpty().ifBlank { "{}" }
             }.getOrDefault("{}")
         }
+
+        @JavascriptInterface
+        fun onRpcSearchResult(reqId: String, payloadJson: String) {
+            pendingRpcSearches.remove(reqId)?.complete(payloadJson)
+        }
+    }
+
+    suspend fun fetchSiteSearchJson(query: String): String? {
+        val wv = webViewRef ?: return null
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return null
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<String>()
+        pendingRpcSearches[reqId] = deferred
+        val encodedQ = URLEncoder.encode(trimmed, "UTF-8")
+        val js = """
+            (function(){
+              try {
+                if (!location || !/^https?:$/i.test(location.protocol)) {
+                  window.ReAnimeXNative && window.ReAnimeXNative.onRpcSearchResult(${JSONObject.quote(reqId)}, "__ERR__:not_http");
+                  return;
+                }
+                fetch('/api/v1/search?limit=8&typeahead=1&q=' + ${JSONObject.quote(encodedQ)}, {
+                  method: 'GET',
+                  credentials: 'include',
+                  headers: { 'Accept': 'application/json' }
+                }).then(function(r){
+                  if (!r.ok) {
+                    window.ReAnimeXNative && window.ReAnimeXNative.onRpcSearchResult(${JSONObject.quote(reqId)}, "__ERR__:HTTP_" + r.status);
+                    return;
+                  }
+                  return r.text().then(function(t){
+                    window.ReAnimeXNative && window.ReAnimeXNative.onRpcSearchResult(${JSONObject.quote(reqId)}, t || "");
+                  });
+                }).catch(function(e){
+                  window.ReAnimeXNative && window.ReAnimeXNative.onRpcSearchResult(${JSONObject.quote(reqId)}, "__ERR__:" + (e && e.message ? e.message : "fetch_failed"));
+                });
+              } catch (e) {
+                window.ReAnimeXNative && window.ReAnimeXNative.onRpcSearchResult(${JSONObject.quote(reqId)}, "__ERR__:" + (e && e.message ? e.message : "js_error"));
+              }
+            })();
+        """.trimIndent()
+        mainHandler.post {
+            runCatching { wv.evaluateJavascript(js, null) }
+                .onFailure { pendingRpcSearches.remove(reqId)?.complete("__ERR__:eval_failed") }
+        }
+        val raw = withTimeoutOrNull(8000L) { deferred.await() }
+        pendingRpcSearches.remove(reqId)
+        if (raw.isNullOrBlank() || raw.startsWith("__ERR__:")) {
+            debugLogger.warn("RPC", "WebView site search returned ${raw ?: "timeout"} for '$trimmed'")
+            return null
+        }
+        return raw
     }
 
     fun dispatchPipCommand(cmd: String, active: Boolean = false) {

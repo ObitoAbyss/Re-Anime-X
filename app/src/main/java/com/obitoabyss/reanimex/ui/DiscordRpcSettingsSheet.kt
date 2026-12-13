@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -209,6 +210,7 @@ fun DiscordRpcSettingsSheet(
             .background(sheetRootBg)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         // 1. Clean Top Header Bar
         Row(
@@ -439,10 +441,18 @@ fun DiscordRpcSettingsSheet(
                 .weight(1f)
                 .fillMaxWidth()
         ) { page ->
+            val pageScrollState = rememberScrollState()
+            if (page == 2) {
+                LaunchedEffect(listEntryInput, searchResults.size, isSearchingAnime) {
+                    if (listEntryInput.isNotBlank()) {
+                        pageScrollState.animateScrollTo(pageScrollState.maxValue)
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(pageScrollState)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
