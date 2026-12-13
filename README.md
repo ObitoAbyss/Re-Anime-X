@@ -30,18 +30,24 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 
 </div>
 
-<!-- Screenshots Showcase (uncomment after adding phone screenshots into art/screenshots/)
+## Screenshots
+
 <div align="center">
 <table>
 <tr>
-<td align="center"><img src="art/screenshots/home.png" width="190" alt="Home" /><br/><sub><b>Home</b></sub></td>
-<td align="center"><img src="art/screenshots/player.png" width="190" alt="Player & PiP" /><br/><sub><b>Player &amp; PiP</b></sub></td>
-<td align="center"><img src="art/screenshots/offline.png" width="190" alt="Offline Library" /><br/><sub><b>Offline Downloads</b></sub></td>
-<td align="center"><img src="art/screenshots/settings.png" width="190" alt="Settings" /><br/><sub><b>Settings</b></sub></td>
+<td align="center"><img src="art/screenshots/watch_player.webp" width="195" alt="Watch Page &amp; Player" /><br/><sub><b>Watch Page &amp; Player</b></sub></td>
+<td align="center"><img src="art/screenshots/offline_downloads.webp" width="195" alt="Offline Downloads" /><br/><sub><b>Offline Downloads</b></sub></td>
+<td align="center"><img src="art/screenshots/offline_player.webp" width="195" alt="Offline Player" /><br/><sub><b>Offline Player</b></sub></td>
+<td align="center"><img src="art/screenshots/settings_saved.webp" width="195" alt="Saved Library &amp; Helper" /><br/><sub><b>Saved Library &amp; Helper</b></sub></td>
+</tr>
+<tr>
+<td align="center"><img src="art/screenshots/settings_player.webp" width="195" alt="Player &amp; FastStream" /><br/><sub><b>Player &amp; FastStream</b></sub></td>
+<td align="center"><img src="art/screenshots/settings_app.webp" width="195" alt="App, Privacy &amp; Domains" /><br/><sub><b>App, Privacy &amp; Domains</b></sub></td>
+<td align="center"><img src="art/screenshots/discord_rpc_customize.webp" width="195" alt="Discord RPC Preview" /><br/><sub><b>Discord RPC Preview</b></sub></td>
+<td align="center"><img src="art/screenshots/discord_rpc_privacy.webp" width="195" alt="Discord RPC Privacy" /><br/><sub><b>Discord RPC Privacy</b></sub></td>
 </tr>
 </table>
 </div>
-\-->
 
 ## Highlights
 
@@ -90,7 +96,7 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 
 ## Install
 
-1. Download the latest APK from [**GitHub Releases**](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FObitoAbyss%2FRe-Anime-X%2Freleases%2Flatest).
+1. Download the latest APK from [**GitHub Releases**](https://github.com/ObitoAbyss/Re-Anime-X/releases/latest).
 
 2. Allow **"Install unknown apps"** when Android prompts you, then install.
 
@@ -140,7 +146,7 @@ Yes. Your accounts, downloads, and settings stay strictly on your device.
 
 ## License & Disclaimer
 
-Licensed under the [**GNU General Public License v3.0**](https://www.google.com/search?q=LICENSE).
+Licensed under the [**GNU General Public License v3.0**](LICENSE).
 
 Re:anime X is an unofficial companion app and is not affiliated with Re:ANIME (`reanime.to` / `reanime.cz`). All site names, logos, and content belong to their respective owners.
 
