@@ -2145,14 +2145,14 @@
         const backdrop = document.createElement('div');
         backdrop.id = 'reanimex-batch-modal';
         backdrop.style.cssText =
-          'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,0.65);' +
-          'display:flex;align-items:center;justify-content:center;padding:20px;font-family:"Inter Variable",Inter,system-ui,sans-serif;';
+          'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,0.65);overflow-y:auto;' +
+          'display:flex;align-items:center;justify-content:center;padding:16px;font-family:"Inter Variable",Inter,system-ui,sans-serif;';
 
         const card = document.createElement('div');
         card.className = 'rx-blur-surface';
         const blurNow = Boolean(window.__REANIMEX_BLUR_UI__ || document.documentElement.classList.contains('rx-blur-on'));
         card.style.cssText =
-          'width:100%;max-width:340px;' +
+          'width:100%;max-width:340px;margin:auto;' +
           (blurNow
             ? 'background:rgba(8,10,14,0.62);-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%);'
             : 'background:rgba(0,0,0,0.80);-webkit-backdrop-filter:none;backdrop-filter:none;') +
@@ -2163,9 +2163,11 @@
           'border:1px solid rgba(255,255,255,0.12);overflow:hidden;';
         const segBtnCss =
           'width:34px;height:100%;background:transparent;border:none;color:#e4e4e7;font-size:15px;font-weight:600;' +
-          'cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;';
+          'cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;' +
+          'user-select:none;-webkit-user-select:none;touch-action:manipulation;';
         const segValCss =
-          'flex:1;height:100%;display:flex;align-items:center;justify-content:center;font-size:13.5px;font-weight:700;color:#fff;' +
+          'width:0;min-width:0;flex:1;height:100%;background:transparent;border:none;outline:none;padding:0 4px;' +
+          'text-align:center;font-size:13.5px;font-weight:700;color:#fff;font-family:inherit;' +
           'border-left:1px solid rgba(255,255,255,0.08);border-right:1px solid rgba(255,255,255,0.08);';
         const chipCss =
           'flex:1;height:28px;border-radius:6px;background:rgba(20,20,24,0.85);border:1px solid rgba(255,255,255,0.10);' +
@@ -2195,13 +2197,13 @@
           `<div style="display:flex;align-items:center;gap:8px;padding:8px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);margin-bottom:14px;">` +
           `  <div style="${pillWrapCss}">` +
           `    <button type="button" data-step="from:-1" style="${segBtnCss}">−</button>` +
-          `    <div id="rx-b-from-val" style="${segValCss}">${fromVal}</div>` +
+          `    <input id="rx-b-from-val" type="text" inputmode="numeric" pattern="[0-9]*" value="${fromVal}" aria-label="Start episode" style="${segValCss}" />` +
           `    <button type="button" data-step="from:1" style="${segBtnCss}">+</button>` +
           `  </div>` +
           `  <span style="color:#71717a;font-weight:600;font-size:13px;">–</span>` +
           `  <div style="${pillWrapCss}">` +
           `    <button type="button" data-step="to:-1" style="${segBtnCss}">−</button>` +
-          `    <div id="rx-b-to-val" style="${segValCss}">${toVal}</div>` +
+          `    <input id="rx-b-to-val" type="text" inputmode="numeric" pattern="[0-9]*" value="${toVal}" aria-label="End episode" style="${segValCss}" />` +
           `    <button type="button" data-step="to:1" style="${segBtnCss}">+</button>` +
           `  </div>` +
           `</div>` +
@@ -2210,14 +2212,16 @@
           `  <button type="button" data-act="start" id="rx-b-start-btn" style="height:34px;padding:0 14px;border-radius:7px;background:#84cc16;border:none;color:#050802;font-size:12.5px;font-weight:700;cursor:pointer;">Download (${toVal - fromVal + 1})</button>` +
           `</div>`;
 
-        const paintVals = () => {
+        const paintVals = (syncInputs = true) => {
           fromVal = Math.max(minEp, Math.min(maxEp, fromVal));
           toVal = Math.max(fromVal, Math.min(maxEp, toVal));
           const fv = card.querySelector('#rx-b-from-val');
           const tv = card.querySelector('#rx-b-to-val');
           const sb = card.querySelector('#rx-b-start-btn');
-          if (fv) fv.textContent = String(fromVal);
-          if (tv) tv.textContent = String(toVal);
+          if (syncInputs) {
+            if (fv && document.activeElement !== fv) fv.value = String(fromVal);
+            if (tv && document.activeElement !== tv) tv.value = String(toVal);
+          }
           if (sb) sb.textContent = `Download (${toVal - fromVal + 1})`;
           const bPill = card.querySelector('#rx-b-aa-pill');
           const bHint = card.querySelector('#rx-b-aa-hint');
@@ -2234,7 +2238,116 @@
             b.style.border = on ? '1px solid #84cc16' : '1px solid rgba(255,255,255,0.10)';
           });
         };
-        paintVals();
+        paintVals(true);
+
+        const applyStep = (stepSpec) => {
+          const [which, deltaStr] = String(stepSpec || '').split(':');
+          const d = parseInt(deltaStr, 10) || 0;
+          if (!d) return;
+          if (which === 'from') {
+            fromVal = Math.max(minEp, Math.min(maxEp, fromVal + d));
+            if (toVal < fromVal) toVal = fromVal;
+          } else {
+            toVal = Math.max(fromVal, Math.min(maxEp, toVal + d));
+          }
+          const fv = card.querySelector('#rx-b-from-val');
+          const tv = card.querySelector('#rx-b-to-val');
+          if (fv) fv.value = String(fromVal);
+          if (tv) tv.value = String(toVal);
+          paintVals(false);
+        };
+
+        // Tap-and-hold continuous repeat (accelerating) for - / + range buttons
+        let holdDelayTimer = null;
+        let holdRepeatTimer = null;
+        let holdTickCount = 0;
+        let suppressStepClickUntil = 0;
+        const stopStepHold = () => {
+          if (holdDelayTimer) { clearTimeout(holdDelayTimer); holdDelayTimer = null; }
+          if (holdRepeatTimer) { clearInterval(holdRepeatTimer); holdRepeatTimer = null; }
+          holdTickCount = 0;
+        };
+        card.querySelectorAll('button[data-step]').forEach((btn) => {
+          const stepSpec = btn.getAttribute('data-step');
+          btn.addEventListener('pointerdown', (ev) => {
+            if (ev.button && ev.button !== 0) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            stopStepHold();
+            suppressStepClickUntil = Date.now() + 450;
+            applyStep(stepSpec);
+            holdDelayTimer = setTimeout(() => {
+              holdTickCount = 0;
+              const runTick = () => {
+                holdTickCount += 1;
+                suppressStepClickUntil = Date.now() + 450;
+                applyStep(stepSpec);
+                if (holdTickCount === 10 && holdRepeatTimer) {
+                  clearInterval(holdRepeatTimer);
+                  holdRepeatTimer = setInterval(runTick, 45);
+                }
+              };
+              holdRepeatTimer = setInterval(runTick, 90);
+            }, 350);
+          });
+          btn.addEventListener('pointerup', stopStepHold);
+          btn.addEventListener('pointercancel', stopStepHold);
+          btn.addEventListener('pointerleave', stopStepHold);
+          btn.addEventListener('contextmenu', (ev) => ev.preventDefault());
+        });
+
+        // Tap on Start/End number to type episode range manually
+        const bindRangeInput = (sel, which) => {
+          const inp = card.querySelector(sel);
+          if (!inp) return;
+          inp.addEventListener('focus', () => {
+            try { inp.select(); } catch (_) {}
+          });
+          inp.addEventListener('input', () => {
+            const digits = inp.value.replace(/[^0-9]/g, '');
+            if (inp.value !== digits) inp.value = digits;
+            if (!digits) return;
+            const parsed = parseInt(digits, 10);
+            if (!isNaN(parsed)) {
+              const clamped = Math.max(minEp, Math.min(maxEp, parsed));
+              if (which === 'from') {
+                fromVal = clamped;
+                if (toVal < fromVal) toVal = fromVal;
+              } else {
+                toVal = Math.max(fromVal, clamped);
+              }
+              const sb = card.querySelector('#rx-b-start-btn');
+              if (sb) sb.textContent = `Download (${toVal - fromVal + 1})`;
+            }
+          });
+          const commitVal = () => {
+            const parsed = parseInt(inp.value.replace(/[^0-9]/g, ''), 10);
+            if (!isNaN(parsed)) {
+              if (which === 'from') {
+                fromVal = Math.max(minEp, Math.min(maxEp, parsed));
+                if (toVal < fromVal) toVal = fromVal;
+              } else {
+                toVal = Math.max(minEp, Math.min(maxEp, parsed));
+                if (fromVal > toVal) fromVal = toVal;
+              }
+            }
+            const fv = card.querySelector('#rx-b-from-val');
+            const tv = card.querySelector('#rx-b-to-val');
+            if (fv) fv.value = String(fromVal);
+            if (tv) tv.value = String(toVal);
+            paintVals(false);
+          };
+          inp.addEventListener('blur', commitVal);
+          inp.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              commitVal();
+              inp.blur();
+            }
+          });
+        };
+        bindRangeInput('#rx-b-from-val', 'from');
+        bindRangeInput('#rx-b-to-val', 'to');
 
         card.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -2245,11 +2358,8 @@
           if (bl) { batchLang = bl; paintVals(); return; }
           const step = el.getAttribute('data-step');
           if (step) {
-            const [which, deltaStr] = step.split(':');
-            const d = parseInt(deltaStr, 10) || 0;
-            if (which === 'from') { fromVal += d; if (toVal < fromVal) toVal = fromVal; }
-            else { toVal += d; }
-            paintVals();
+            if (Date.now() < suppressStepClickUntil) return;
+            applyStep(step);
             return;
           }
           const preset = el.getAttribute('data-preset');
@@ -2260,7 +2370,7 @@
             return;
           }
           const act = el.getAttribute('data-act');
-          if (act === 'cancel') { backdrop.remove(); return; }
+          if (act === 'cancel') { stopStepHold(); backdrop.remove(); return; }
           if (act === 'start') {
             const meta = getWatchEpisodeMeta();
             const poster = extractPosterUrl();
@@ -2281,7 +2391,7 @@
                 slug, title, ep: String(ep), lang, server, watchUrl: absUrl, posterUrl: poster
               });
             }
-            backdrop.remove();
+            stopStepHold(); backdrop.remove();
             if (items.length) {
               captureOfflineMetadata(slug, String(fromVal), items[0].episodeKey);
               sendOriginScopedBridge('queueBatchEpisodeDownload', { items, downloadAllAudio: batchAllAudio, defaultAudioLang: lang });
@@ -2291,7 +2401,7 @@
         });
 
         backdrop.addEventListener('click', (ev) => {
-          if (ev.target === backdrop) backdrop.remove();
+          if (ev.target === backdrop) stopStepHold(); backdrop.remove();
         });
         let rawBq = (localStorage.getItem('reanimex_dl_quality') || 'auto').toLowerCase();
         let batchQual = (rawBq !== 'auto' && /^\d+$/.test(rawBq)) ? (rawBq + 'p') : rawBq;

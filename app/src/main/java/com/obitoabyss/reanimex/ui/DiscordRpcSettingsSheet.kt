@@ -442,13 +442,6 @@ fun DiscordRpcSettingsSheet(
                 .fillMaxWidth()
         ) { page ->
             val pageScrollState = rememberScrollState()
-            if (page == 2) {
-                LaunchedEffect(listEntryInput, searchResults.size, isSearchingAnime) {
-                    if (listEntryInput.isNotBlank()) {
-                        pageScrollState.animateScrollTo(pageScrollState.maxValue)
-                    }
-                }
-            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1065,6 +1058,7 @@ fun DiscordLoginWebViewDialog(
             .background(if (LocalBlurUiEnabled.current) Color(0xA606080C) else Color(0xF2000000))
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Row(
             modifier = Modifier

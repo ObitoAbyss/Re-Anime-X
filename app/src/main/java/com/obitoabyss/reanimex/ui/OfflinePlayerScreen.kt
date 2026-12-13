@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -253,7 +254,7 @@ fun OfflinePlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (fullVideoMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
+                    .then(if (fullVideoMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding().imePadding())
             ) {
                 // Top Breadcrumb bar (Home > Anime > Episode X) in portrait mode
                 if (!fullVideoMode) {

@@ -2981,6 +2981,7 @@ class MainActivity : FragmentActivity() {
                     .zIndex(UiLayer.SPLASH + 5f)
                     .blockUnderlyingTouchAndScroll()
                     .background(Color(0xFF08090D))
+                    .imePadding()
                     .clickable(enabled = true, onClick = {}),
                 contentAlignment = Alignment.Center
             ) {
