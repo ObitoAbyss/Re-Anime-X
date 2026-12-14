@@ -286,6 +286,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var hlsPrefetchEngine: HlsPrefetchEngine
     private lateinit var downloadQueueManager: DownloadQueueManager
     private lateinit var aniyomiExtensionManager: AniyomiExtensionManager
+    private val extensionScanInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private lateinit var discordRpcManager: DiscordRpcManager
     private val downloadOwnershipRegistry = DownloadOwnershipRegistry()
     private val extensionResolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -4253,11 +4254,15 @@ class MainActivity : FragmentActivity() {
                 rearmAutoPipSafely()
             }
         }
-        if (::aniyomiExtensionManager.isInitialized) {
-            CoroutineScope(Dispatchers.IO).launch {
-                val scanned = runCatching { aniyomiExtensionManager.scanInstalledExtensions() }.getOrNull()
-                if (scanned != null) {
-                    mainHandler.post { installedExtensionsState.value = scanned }
+        if (::aniyomiExtensionManager.isInitialized && extensionScanInFlight.compareAndSet(false, true)) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                try {
+                    val scanned = runCatching { aniyomiExtensionManager.scanInstalledExtensions() }.getOrNull()
+                    if (scanned != null) {
+                        mainHandler.post { installedExtensionsState.value = scanned }
+                    }
+                } finally {
+                    extensionScanInFlight.set(false)
                 }
             }
         }

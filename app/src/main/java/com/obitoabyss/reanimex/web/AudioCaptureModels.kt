@@ -226,6 +226,41 @@ data class AudioInventoryManifest(
     }
 }
 
+object SecondaryAudioCacheHelper {
+    const val FINGERPRINT_FILE = "tmp_fingerprint.txt"
+
+    /**
+     * Prepares `tmp_audio_<renditionId>` with manifest fingerprint verification.
+     * - If `tmp_fingerprint.txt` matches [expectedFingerprint], valid cached `seg_*.ts` files are preserved
+     *   (allowing CDN edge hostname rotations without re-downloading), while transient temp files are cleaned.
+     * - If missing or mismatched, all stale files in the directory are wiped before writing the new fingerprint.
+     * Returns `(tmpDir, wasReset)`.
+     */
+    fun prepareTmpDir(epDir: File, renditionId: String, expectedFingerprint: String): Pair<File, Boolean> {
+        val tmpDir = File(epDir, "tmp_audio_$renditionId")
+        val fpFile = File(tmpDir, FINGERPRINT_FILE)
+        val prevFp = runCatching {
+            if (fpFile.exists()) fpFile.readText(Charsets.UTF_8).trim() else ""
+        }.getOrDefault("")
+        val needsReset = tmpDir.isDirectory && (prevFp.isBlank() || prevFp != expectedFingerprint)
+        if (needsReset) {
+            runCatching { tmpDir.deleteRecursively() }
+        }
+        tmpDir.mkdirs()
+        if (!needsReset) {
+            runCatching {
+                tmpDir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith("_raw.bin") || f.name.endsWith(".tmp") || f.name.endsWith(".fail") || f.name.endsWith(".dec") || f.name.endsWith(".align")) {
+                        f.delete()
+                    }
+                }
+            }
+        }
+        runCatching { fpFile.writeText(expectedFingerprint, Charsets.UTF_8) }
+        return tmpDir to needsReset
+    }
+}
+
 data class CapturedAudioTrackManifestV2(
     val renditionId: String,
     val name: String,
@@ -238,6 +273,33 @@ data class CapturedAudioTrackManifestV2(
     val keysByUri: Map<String, String> = emptyMap(),
     val referer: String? = null
 ) {
+    val fingerprint: String by lazy { computeFingerprint() }
+
+    private fun computeFingerprint(): String {
+        val sb = StringBuilder(segments.size * 80 + 64)
+        sb.append(renditionId).append('|').append(audioCodec).append('|').append(segments.size)
+        segments.forEach { seg ->
+            sb.append(';').append(seg.mediaSequence).append(':').append(seg.discontinuitySeq)
+            sb.append(':').append(if (seg.gap) "G" else "-")
+            sb.append(':').append(Math.round(seg.duration * 10.0))
+            sb.append(':').append(NormalizedTrackManifest.normalizeSegmentUrlForFingerprint(seg.url))
+            sb.append(':').append(
+                if (seg.byteRangeStart != null && seg.byteRangeLength != null) "${seg.byteRangeStart}@${seg.byteRangeLength}" else "-"
+            )
+            sb.append(':').append(seg.method.uppercase(java.util.Locale.US))
+            sb.append(':').append(seg.keyFormat.lowercase(java.util.Locale.US))
+            sb.append(':').append(
+                if (!seg.keyUri.isNullOrBlank()) NormalizedTrackManifest.normalizeSegmentUrlForFingerprint(seg.keyUri) else "-"
+            )
+            sb.append(':').append(seg.ivHex.orEmpty())
+            sb.append(':').append(
+                if (!seg.initUri.isNullOrBlank()) NormalizedTrackManifest.normalizeSegmentUrlForFingerprint(seg.initUri) else "-"
+            )
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(sb.toString().toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("schemaVersion", 2)
         put("renditionId", renditionId)

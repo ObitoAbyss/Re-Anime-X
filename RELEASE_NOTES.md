@@ -1,16 +1,13 @@
-# Re:anime X v1.0.3
-
-### Features
-- Connected Discord RPC **Exclude List** and **Allow List** directly to Re:ANIME's native live search (`/api/v1/search`) with cover art, format/year/episode details, and one-tap Add/Remove picking.
-- Upgraded the **Batch Download** range picker with tap-and-hold continuous repeat (accelerating) on `−` / `+` buttons plus tap-the-number manual episode range typing.
+# Re:anime X v1.0.4
 
 ### Bug Fixes
-- Fixed Auto-PiP stopping after expanding a Picture-in-Picture window and minimizing again by cleanly re-arming `PictureInPictureParams` in `onResume()` and after PiP exit transitions settle.
-- Fixed Discord RPC Exclude/Allow List missing matches across English/Romaji/short titles by matching exact Re:ANIME anime slugs (`anime_id`) with backward-compatible normalized title fallback.
-- Fixed keyboard overlap/clipping globally across Discord RPC settings, Discord Login WebView, Offline Player episode search, App Lock PIN screen, and the Batch Download modal.
-
-### UI / Polish
-- Removed USB WebView Debugging completely from the app and Settings.
-- Cleaned up public Settings by removing the unused Private Repo Token field in Updates and locking Discord RPC to the default Application ID.
-- Replaced the public Developer menu with a clean **Diagnostics & Logs** page (`Full Debug Mode`, `Live Logs`, `Share .txt`, `Copy`, `Clear`) for easier bug reporting.
-- Added an **App Version** row in `About` with an Android-style 7-tap rapid unlock (500ms window) for hidden Developer Options (`Floating SNAP Pill`, `DevTools`, `Force OkHttp Fallback`, and a one-tap `Hide Dev Options` reset).
+- Fixed secondary audio download cache reusing stale segments across manifest changes by fingerprinting each `tmp_audio_<renditionId>` directory (preserving valid cached segments across CDN edge rotations while wiping stale caches on real manifest/key/duration changes) and cleaning `tmp_audio_*` during Smart Retry.
+- Hardened legacy audio fallback downloaders to keep bounded retries, require 100% segment completion instead of accepting incomplete tracks, reject unsupported encryption methods (such as `SAMPLE-AES`), and remove cross-track `key_a.bin`/`key_v.bin` fallback.
+- Migrated direct-file downloads to `MediaHttpClient` for immediate cancellation and validated DNS/redirect handling while preserving HTTP 206 resume, HTTP 200 full restart, and HTTP 416 recovery.
+- Added strict HTTP 206 `Content-Range` start/end/total validation on direct-file resumes so mismatched range responses restart cleanly instead of corrupting partial files.
+- Fixed a per-navigation single-thread executor leak in `ReAnimeWebView.onPageFinished()` by reusing the lifecycle-aware `onRequestDownloadsJson()` callback.
+- Parsed real H.264 SPS video width and height in `MkvPacker` instead of hardcoding `1920 × 1080` track dimensions.
+- Streamed MKV font attachments directly to disk with a combined 24 MB memory cap instead of buffering multiple copies in RAM.
+- Guarded `MainActivity.onResume()` Aniyomi extension scanning with `lifecycleScope` and an in-flight `AtomicBoolean` lock to prevent overlapping scans.
+- Hardened the GitHub Actions release workflow (`build-apk.yml`) to fail release builds if permanent signing keystore secrets are missing rather than publishing a debug-signed APK.
+- Added JVM regression tests covering CDN edge rotation cache preservation, secondary audio manifest invalidation, HTTP 206 `Content-Range` validation, and H.264 SPS dimension parsing.

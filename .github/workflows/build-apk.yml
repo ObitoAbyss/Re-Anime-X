@@ -165,14 +165,22 @@ jobs:
         if: inputs.build_type == 'release'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/reanimex-release.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/reanimex-release.jks" >> "$GITHUB_ENV"
-            echo "SIGNING_LABEL=Signed with permanent release key." >> "$GITHUB_ENV"
-          else
-            echo "SIGNING_LABEL=Signed with debug key." >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for release builds. Aborting to prevent publishing a debug-signed APK."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/reanimex-release.jks"
+          if [ ! -s "$RUNNER_TEMP/reanimex-release.jks" ]; then
+            echo "::error::Decoded release keystore is empty. Aborting release build."
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/reanimex-release.jks" >> "$GITHUB_ENV"
+          echo "SIGNING_LABEL=Signed with permanent release key." >> "$GITHUB_ENV"
 
       - name: Set up JDK 21 (builds Java 17 Android bytecode faster)
         uses: actions/setup-java@v5

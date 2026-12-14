@@ -190,15 +190,20 @@ class HlsPrefetchEngine(
             epDir.listFiles()?.forEach { f ->
                 if (f.name.endsWith(".staged") || f.name == "pack_manifest.json") f.delete()
             }
-            listOf("tmp_v", "tmp_a").forEach { tmpName ->
-                val tDir = File(epDir, tmpName)
+            val tmpDirsToCheck = mutableListOf(File(epDir, "tmp_v"), File(epDir, "tmp_a"))
+            epDir.listFiles()?.forEach { f ->
+                if (f.isDirectory && f.name.startsWith("tmp_audio_")) {
+                    tmpDirsToCheck.add(f)
+                }
+            }
+            tmpDirsToCheck.forEach { tDir ->
                 if (tDir.isDirectory) {
-                    val hasFingerprint = File(tDir, "tmp_fingerprint.txt").exists()
+                    val hasFingerprint = File(tDir, SecondaryAudioCacheHelper.FINGERPRINT_FILE).exists()
                     if (!hasFingerprint) {
                         tDir.deleteRecursively()
                     } else {
                         tDir.listFiles()?.forEach { tf ->
-                            if (tf.name.endsWith(".fail") || tf.name.endsWith(".tmp") || tf.name.endsWith(".dec") || tf.name.endsWith(".align")) {
+                            if (tf.name.endsWith(".fail") || tf.name.endsWith(".tmp") || tf.name.endsWith(".dec") || tf.name.endsWith(".align") || tf.name.endsWith("_raw.bin")) {
                                 tf.delete()
                             }
                         }
@@ -1674,7 +1679,10 @@ class HlsPrefetchEngine(
             return null
         }
 
-        val tmpDir = File(epDir, "tmp_audio_${manifest.renditionId}").apply { mkdirs() }
+        val (tmpDir, cacheReset) = SecondaryAudioCacheHelper.prepareTmpDir(epDir, manifest.renditionId, manifest.fingerprint)
+        if (cacheReset) {
+            logger.log("HLS", "Secondary audio fingerprint changed for '${manifest.name}' (${manifest.renditionId}); wiped stale tmp_audio cache")
+        }
         val workers = audioWorkerCount.coerceIn(4, 12)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val firstFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -1991,21 +1999,19 @@ class HlsPrefetchEngine(
                 runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT).takeIf { it.size == 16 } }.getOrNull()
             }
             if (resolvedKey == null && !manifest.keyUrl.isNullOrBlank()) {
-                for (attempt in 0 until 2) {
+                for (attempt in 0 until 3) {
+                    if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
                     resolvedKey = downloadBytes(manifest.keyUrl, headersFor(manifest.keyUrl))?.takeIf { it.size == 16 }
                     if (resolvedKey != null) break
                 }
             }
-            if (resolvedKey == null && !manifest.keyUrl.isNullOrBlank()) {
-                resolvedKey = File(epDir, "key_a.bin").takeIf { it.exists() && it.length() == 16L }?.readBytes()
-                    ?: File(epDir, "key_v.bin").takeIf { it.exists() && it.length() == 16L }?.readBytes()
-            }
             if (!manifest.keyUrl.isNullOrBlank() && (resolvedKey == null || resolvedKey.size != 16)) {
-                logger.log("MKV", "Captured audio '${manifest.name}' missing valid 16-byte AES-128 key", isError = true)
+                logger.log("MKV", "Captured audio '${manifest.name}' missing valid 16-byte AES-128 key (strict exact-key policy)", isError = true)
                 return false
             }
             val keyBytes = resolvedKey
             val totalSegs = manifest.segmentUrls.size
+            if (totalSegs == 0) return false
             val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
             val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
             val results = arrayOfNulls<ByteArray>(totalSegs)
@@ -2013,7 +2019,8 @@ class HlsPrefetchEngine(
                 val futures = manifest.segmentUrls.mapIndexed { idx, segUrl ->
                     pool.submit {
                         var raw: ByteArray? = null
-                        for (attempt in 0 until 2) {
+                        for (attempt in 0 until 3) {
+                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
                             raw = downloadBytes(segUrl, headersFor(segUrl))
                             if (raw != null && raw.isNotEmpty()) break
                         }
@@ -2046,9 +2053,8 @@ class HlsPrefetchEngine(
                 pool.shutdownNow()
             }
             val okCount = downloadedCount.get()
-            val minRequired = ((totalSegs * 90) / 100).coerceAtLeast(1)
-            if (okCount < minRequired) {
-                logger.log("MKV", "Captured audio '${manifest.name}' aborted: $okCount/$totalSegs segments succeeded", isError = true)
+            if (okCount != totalSegs || results.any { it == null || it.isEmpty() }) {
+                logger.log("MKV", "Captured audio '${manifest.name}' rejected: incomplete track ($okCount/$totalSegs segments succeeded)", isError = true)
                 return false
             }
             destFile.outputStream().buffered(64 * 1024).use { out ->
@@ -2089,6 +2095,8 @@ class HlsPrefetchEngine(
             }
             val plText = plBytes.toString(Charsets.UTF_8)
             val baseUri = URI(rend.uri)
+            val methodRe = Regex("""METHOD=([^,\s]+)""", RegexOption.IGNORE_CASE)
+            val keyFormatRe = Regex("""KEYFORMAT="([^"]+)"""", RegexOption.IGNORE_CASE)
             val uriRe = Regex("""URI="([^"]+)"""")
             val ivRe = Regex("""IV=(0x[0-9a-fA-F]+)""")
             var seq = 0L
@@ -2105,14 +2113,33 @@ class HlsPrefetchEngine(
                         seq = line.substringAfter(":").trim().toLongOrNull() ?: 0L
                     }
                     line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
-                        curMethod = if (line.contains("AES-128", ignoreCase = true)) "AES-128" else "NONE"
-                        if (curMethod == "NONE") {
-                            curKeyUri = null
-                            curKeyIv = null
-                        } else {
-                            val rawK = uriRe.find(line)?.groupValues?.getOrNull(1).orEmpty()
-                            curKeyUri = if (rawK.isNotBlank()) runCatching { baseUri.resolve(rawK).toString() }.getOrDefault(rawK) else null
-                            curKeyIv = ivRe.find(line)?.groupValues?.getOrNull(1)
+                        val parsedMethod = methodRe.find(line)?.groupValues?.getOrNull(1)?.trim()?.uppercase(Locale.US).orEmpty()
+                        val parsedKeyFormat = keyFormatRe.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        when (parsedMethod) {
+                            "NONE" -> {
+                                curMethod = "NONE"
+                                curKeyUri = null
+                                curKeyIv = null
+                            }
+                            "AES-128" -> {
+                                if (parsedKeyFormat.isNotBlank() && !parsedKeyFormat.equals("identity", ignoreCase = true)) {
+                                    logger.log("MKV", "Secondary audio '${rend.name}' rejected: unsupported KEYFORMAT '$parsedKeyFormat'", isError = true)
+                                    return false
+                                }
+                                val rawK = uriRe.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                                val resolvedK = if (rawK.isNotBlank()) runCatching { baseUri.resolve(rawK).toString() }.getOrDefault(rawK) else null
+                                if (resolvedK.isNullOrBlank()) {
+                                    logger.log("MKV", "Secondary audio '${rend.name}' rejected: AES-128 key tag missing URI", isError = true)
+                                    return false
+                                }
+                                curMethod = "AES-128"
+                                curKeyUri = resolvedK
+                                curKeyIv = ivRe.find(line)?.groupValues?.getOrNull(1)
+                            }
+                            else -> {
+                                logger.log("MKV", "Secondary audio '${rend.name}' rejected: unsupported encryption METHOD='$parsedMethod'", isError = true)
+                                return false
+                            }
                         }
                     }
                     !line.startsWith("#") -> {
@@ -2125,11 +2152,6 @@ class HlsPrefetchEngine(
                 logger.log("MKV", "Secondary audio playlist had 0 segments for '${rend.name}'", isError = true)
                 return false
             }
-            // Fallback cached AES-128 keys from OfflineDownloadEngine if remote key fetch fails
-            val diskFallbackKey: ByteArray? = epDir?.let { dir ->
-                File(dir, "key_a.bin").takeIf { it.exists() && it.length() == 16L }?.readBytes()
-                    ?: File(dir, "key_v.bin").takeIf { it.exists() && it.length() == 16L }?.readBytes()
-            }
             val keyCache = ConcurrentHashMap<String, ByteArray>()
             val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
             val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -2139,7 +2161,8 @@ class HlsPrefetchEngine(
                 val futures = segs.mapIndexed { idx, seg ->
                     pool.submit {
                         var raw: ByteArray? = null
-                        for (attempt in 0 until 2) {
+                        for (attempt in 0 until 3) {
+                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
                             raw = downloadBytes(seg.url, headersFor(seg.url))
                             if (raw != null && raw.isNotEmpty()) break
                         }
@@ -2147,39 +2170,49 @@ class HlsPrefetchEngine(
                             failedCount.incrementAndGet()
                             return@submit
                         }
-                        val finalBytes: ByteArray? = if (seg.method == "AES-128" && !seg.keyUri.isNullOrBlank()) {
-                            val keyBytes = keyCache.computeIfAbsent(seg.keyUri) { kUrl ->
-                                var fetched: ByteArray? = null
-                                for (attempt in 0 until 2) {
-                                    fetched = downloadBytes(kUrl, headersFor(kUrl))?.takeIf { it.size == 16 }
-                                    if (fetched != null) break
-                                }
-                                fetched ?: diskFallbackKey ?: ByteArray(0)
-                            }
-                            if (keyBytes.size != 16) {
-                                null
-                            } else {
-                                val iv = ByteArray(16)
-                                val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
-                                if (ivHex.length == 32) {
-                                    for (b in 0 until 16) {
-                                        iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
-                                    }
+                        val finalBytes: ByteArray? = when (seg.method) {
+                            "NONE" -> raw
+                            "AES-128" -> {
+                                val keyUrl = seg.keyUri
+                                if (keyUrl.isNullOrBlank()) {
+                                    null
                                 } else {
-                                    var sVal = seg.seqNum
-                                    for (b in 15 downTo 8) {
-                                        iv[b] = (sVal and 0xFFL).toByte()
-                                        sVal = sVal ushr 8
+                                    val keyBytes = keyCache.computeIfAbsent(keyUrl) { kUrl ->
+                                        var fetched: ByteArray? = null
+                                        for (attempt in 0 until 3) {
+                                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
+                                            fetched = downloadBytes(kUrl, headersFor(kUrl))?.takeIf { it.size == 16 }
+                                            if (fetched != null) break
+                                        }
+                                        fetched ?: ByteArray(0)
+                                    }
+                                    if (keyBytes.size != 16) {
+                                        null
+                                    } else {
+                                        val iv = ByteArray(16)
+                                        val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
+                                        if (ivHex.length == 32) {
+                                            for (b in 0 until 16) {
+                                                iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
+                                            }
+                                        } else {
+                                            var sVal = seg.seqNum
+                                            for (b in 15 downTo 8) {
+                                                iv[b] = (sVal and 0xFFL).toByte()
+                                                sVal = sVal ushr 8
+                                            }
+                                        }
+                                        // Strict decryption: NEVER silently write undecrypted ciphertext
+                                        runCatching {
+                                            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                                            cipher.doFinal(raw)
+                                        }.getOrNull()
                                     }
                                 }
-                                // Strict decryption: NEVER silently write undecrypted ciphertext
-                                runCatching {
-                                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                                    cipher.doFinal(raw)
-                                }.getOrNull()
                             }
-                        } else raw
+                            else -> null
+                        }
                         if (finalBytes == null || finalBytes.isEmpty()) {
                             failedCount.incrementAndGet()
                             return@submit
@@ -2193,9 +2226,8 @@ class HlsPrefetchEngine(
                 pool.shutdownNow()
             }
             val okCount = downloadedCount.get()
-            val minRequired = ((segs.size * 90) / 100).coerceAtLeast(1)
-            if (okCount < minRequired) {
-                logger.log("MKV", "Secondary audio '${rend.name}' aborted: only $okCount/${segs.size} segments decrypted cleanly (${failedCount.get()} failed)", isError = true)
+            if (okCount != segs.size || failedCount.get() > 0 || results.any { it == null || it.isEmpty() }) {
+                logger.log("MKV", "Secondary audio '${rend.name}' rejected: incomplete track ($okCount/${segs.size} segments succeeded, ${failedCount.get()} failed)", isError = true)
                 return false
             }
             destFile.outputStream().buffered(64 * 1024).use { out ->

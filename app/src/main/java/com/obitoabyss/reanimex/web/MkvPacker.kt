@@ -242,17 +242,17 @@ object MkvPacker {
 
         try {
             val avccPrivate = buildAvcc(vProbe.sps!!, vProbe.pps!!)
+            val (videoWidth, videoHeight) = parseH264SpsDimensions(vProbe.sps!!) ?: (1920 to 1080)
             val tracksBytes = buildTracksElement(
                 avccPrivate = avccPrivate,
-                width = 1920,
-                height = 1080,
+                width = videoWidth,
+                height = videoHeight,
                 audioTracks = audioTracks,
                 subTracks = parsedSubs
             )
             // Reserve 8-byte Duration float in Info so we can patch exact duration after streaming
             val infoBytes = buildInfoElement(1000.0)
             val chaptersBytes = if (chapters.isNotEmpty()) buildChaptersElement(chapters) else ByteArray(0)
-            val attachmentsBytes = if (attachments.isNotEmpty()) buildAttachmentsElement(attachments) else ByteArray(0)
 
             val cues = ArrayList<CuePoint>()
             var segmentDataStart = 0L
@@ -275,7 +275,7 @@ object MkvPacker {
                 out.write(infoBytes)
                 out.write(tracksBytes)
                 if (chaptersBytes.isNotEmpty()) out.write(chaptersBytes)
-                if (attachmentsBytes.isNotEmpty()) out.write(attachmentsBytes)
+                if (attachments.isNotEmpty()) writeAttachmentsElement(out, attachments)
                 out.flush()
 
                 val subIndices = IntArray(parsedSubs.size)
@@ -1089,21 +1089,252 @@ object MkvPacker {
         return encodeElement(0x1043A770, encodeElement(0x45B9, edition.toByteArray()))
     }
 
-    private fun buildAttachmentsElement(attachments: List<AttachmentInput>): ByteArray {
-        val body = ByteArrayOutputStream()
-        var uidSeed = 901_001L
-        for (att in attachments) {
-            if (!att.file.exists() || att.file.length() !in 1_024L..(12L * 1024L * 1024L)) continue
-            val raw = runCatching { att.file.readBytes() }.getOrNull() ?: continue
-            val af = ByteArrayOutputStream()
-            af.write(encodeElement(0x466E, att.fileName.toByteArray(Charsets.UTF_8)))
-            af.write(encodeElement(0x4660, att.mimeType.toByteArray(Charsets.US_ASCII)))
-            af.write(encodeElement(0x465C, raw))
-            af.write(encodeElement(0x46AE, encodeUInt(uidSeed++)))
-            body.write(encodeElement(0x61A7, af.toByteArray()))
+    private val MAX_SINGLE_ATTACHMENT_BYTES = 12L * 1024L * 1024L
+    private val MAX_TOTAL_ATTACHMENTS_BYTES = 24L * 1024L * 1024L
+
+    /**
+     * Parses coded width and height from an H.264 Sequence Parameter Set (SPS) NALU,
+     * applying frame cropping offsets and handling RBSP emulation-prevention bytes.
+     * Accepts SPS with or without Annex-B start codes (`00 00 01` / `00 00 00 01`).
+     */
+    internal fun parseH264SpsDimensions(sps: ByteArray): Pair<Int, Int>? {
+        if (sps.size < 5) return null
+        var start = 0
+        if (sps.size >= 4 && sps[0] == 0.toByte() && sps[1] == 0.toByte() && sps[2] == 0.toByte() && sps[3] == 1.toByte()) {
+            start = 4
+        } else if (sps.size >= 3 && sps[0] == 0.toByte() && sps[1] == 0.toByte() && sps[2] == 1.toByte()) {
+            start = 3
         }
-        val bytes = body.toByteArray()
-        return if (bytes.isNotEmpty()) encodeElement(0x1941A469, bytes) else ByteArray(0)
+        if (start >= sps.size) return null
+        val nalType = sps[start].toInt() and 0x1F
+        if (nalType != 7) return null
+
+        // Strip H.264 emulation-prevention bytes (0x00 0x00 0x03 -> 0x00 0x00)
+        val rbsp = ByteArray(sps.size - start - 1)
+        var rbspLen = 0
+        var zeroCount = 0
+        for (i in (start + 1) until sps.size) {
+            val b = sps[i].toInt() and 0xFF
+            if (zeroCount == 2 && b == 0x03) {
+                zeroCount = 0
+                continue
+            }
+            rbsp[rbspLen++] = b.toByte()
+            zeroCount = if (b == 0) zeroCount + 1 else 0
+        }
+        if (rbspLen < 4) return null
+
+        var bitPos = 0
+        val totalBits = rbspLen * 8
+        fun readBits(n: Int): Int? {
+            if (n < 0 || bitPos + n > totalBits) return null
+            var v = 0
+            for (k in 0 until n) {
+                val byteIdx = bitPos ushr 3
+                val bitIdx = 7 - (bitPos and 7)
+                v = (v shl 1) or ((rbsp[byteIdx].toInt() ushr bitIdx) and 1)
+                bitPos++
+            }
+            return v
+        }
+        fun readUe(): Int? {
+            var leadingZeros = 0
+            while (true) {
+                val bit = readBits(1) ?: return null
+                if (bit == 1) break
+                leadingZeros++
+                if (leadingZeros > 30) return null
+            }
+            if (leadingZeros == 0) return 0
+            val suffix = readBits(leadingZeros) ?: return null
+            return ((1 shl leadingZeros) - 1) + suffix
+        }
+        fun readSe(): Int? {
+            val codeNum = readUe() ?: return null
+            val mag = (codeNum + 1) ushr 1
+            return if ((codeNum and 1) == 1) mag else -mag
+        }
+        fun skipScalingList(sizeOfList: Int): Boolean {
+            var lastScale = 8
+            var nextScale = 8
+            for (j in 0 until sizeOfList) {
+                if (nextScale != 0) {
+                    val delta = readSe() ?: return false
+                    nextScale = (lastScale + delta + 256) % 256
+                }
+                lastScale = if (nextScale == 0) lastScale else nextScale
+            }
+            return true
+        }
+
+        val profileIdc = readBits(8) ?: return null
+        if (readBits(8) == null) return null // constraint_set flags + reserved
+        if (readBits(8) == null) return null // level_idc
+        if (readUe() == null) return null    // seq_parameter_set_id
+
+        var chromaFormatIdc = 1
+        var separateColourPlaneFlag = 0
+        if (profileIdc == 100 || profileIdc == 110 || profileIdc == 122 || profileIdc == 244 ||
+            profileIdc == 44 || profileIdc == 83 || profileIdc == 86 || profileIdc == 118 ||
+            profileIdc == 128 || profileIdc == 138 || profileIdc == 139 || profileIdc == 134 || profileIdc == 135
+        ) {
+            chromaFormatIdc = readUe() ?: return null
+            if (chromaFormatIdc == 3) {
+                separateColourPlaneFlag = readBits(1) ?: return null
+            }
+            if (readUe() == null) return null // bit_depth_luma_minus8
+            if (readUe() == null) return null // bit_depth_chroma_minus8
+            if (readBits(1) == null) return null // qpprime_y_zero_transform_bypass_flag
+            val seqScalingMatrixPresent = readBits(1) ?: return null
+            if (seqScalingMatrixPresent == 1) {
+                val count = if (chromaFormatIdc != 3) 8 else 12
+                for (i in 0 until count) {
+                    val listPresent = readBits(1) ?: return null
+                    if (listPresent == 1) {
+                        if (!skipScalingList(if (i < 6) 16 else 64)) return null
+                    }
+                }
+            }
+        }
+
+        if (readUe() == null) return null // log2_max_frame_num_minus4
+        val picOrderCntType = readUe() ?: return null
+        if (picOrderCntType == 0) {
+            if (readUe() == null) return null // log2_max_pic_order_cnt_lsb_minus4
+        } else if (picOrderCntType == 1) {
+            if (readBits(1) == null) return null // delta_pic_order_always_zero_flag
+            if (readSe() == null) return null    // offset_for_non_ref_pic
+            if (readSe() == null) return null    // offset_for_top_to_bottom_field
+            val numRefFramesInCycle = readUe() ?: return null
+            if (numRefFramesInCycle > 256) return null
+            for (i in 0 until numRefFramesInCycle) {
+                if (readSe() == null) return null
+            }
+        }
+        if (readUe() == null) return null    // max_num_ref_frames
+        if (readBits(1) == null) return null // gaps_in_frame_num_value_allowed_flag
+
+        val picWidthInMbsMinus1 = readUe() ?: return null
+        val picHeightInMapUnitsMinus1 = readUe() ?: return null
+        val frameMbsOnlyFlag = readBits(1) ?: return null
+        if (frameMbsOnlyFlag == 0) {
+            if (readBits(1) == null) return null // mb_adaptive_frame_field_flag
+        }
+        if (readBits(1) == null) return null // direct_8x8_inference_flag
+
+        var cropLeft = 0
+        var cropRight = 0
+        var cropTop = 0
+        var cropBottom = 0
+        val frameCroppingFlag = readBits(1) ?: return null
+        if (frameCroppingFlag == 1) {
+            cropLeft = readUe() ?: return null
+            cropRight = readUe() ?: return null
+            cropTop = readUe() ?: return null
+            cropBottom = readUe() ?: return null
+        }
+
+        val chromaArrayType = if (separateColourPlaneFlag == 0) chromaFormatIdc else 0
+        val subWidthC = if (chromaFormatIdc == 1 || chromaFormatIdc == 2) 2 else 1
+        val subHeightC = if (chromaFormatIdc == 1) 2 else 1
+        val cropUnitX = if (chromaArrayType == 0) 1 else subWidthC
+        val cropUnitY = if (chromaArrayType == 0) (2 - frameMbsOnlyFlag) else subHeightC * (2 - frameMbsOnlyFlag)
+
+        val codedWidth = (picWidthInMbsMinus1 + 1) * 16
+        val codedHeight = (2 - frameMbsOnlyFlag) * (picHeightInMapUnitsMinus1 + 1) * 16
+        val width = codedWidth - (cropLeft + cropRight) * cropUnitX
+        val height = codedHeight - (cropTop + cropBottom) * cropUnitY
+        if (width !in 16..16384 || height !in 16..16384) return null
+        return width to height
+    }
+
+    /**
+     * Streams MKV font attachments directly to [out] using a fixed 64 KB buffer while enforcing
+     * both per-file (12 MB) and aggregate (24 MB) size caps so large font packs never cause OOM.
+     */
+    private fun writeAttachmentsElement(out: java.io.OutputStream, attachments: List<AttachmentInput>) {
+        data class PreparedAttachment(
+            val file: File,
+            val fileLen: Long,
+            val nameElem: ByteArray,
+            val mimeElem: ByteArray,
+            val uidElem: ByteArray,
+            val dataIdBytes: ByteArray,
+            val dataSizeBytes: ByteArray,
+            val attachedFileHeader: ByteArray
+        )
+
+        val prepared = ArrayList<PreparedAttachment>()
+        var totalFontBytes = 0L
+        var totalAttachmentsPayload = 0L
+        var uidSeed = 901_001L
+        val dataIdBytes = encodeId(0x465C)
+        val attachedFileIdBytes = encodeId(0x61A7)
+
+        for (att in attachments) {
+            if (!att.file.exists() || !att.file.isFile) continue
+            val fileLen = att.file.length()
+            if (fileLen !in 1_024L..MAX_SINGLE_ATTACHMENT_BYTES) continue
+            if (totalFontBytes + fileLen > MAX_TOTAL_ATTACHMENTS_BYTES) continue
+
+            val nameElem = encodeElement(0x466E, att.fileName.toByteArray(Charsets.UTF_8))
+            val mimeElem = encodeElement(0x4660, att.mimeType.toByteArray(Charsets.US_ASCII))
+            val uidElem = encodeElement(0x46AE, encodeUInt(uidSeed++))
+            val dataSizeBytes = encodeVintSize(fileLen)
+            val afPayloadSize = nameElem.size.toLong() + mimeElem.size.toLong() +
+                dataIdBytes.size.toLong() + dataSizeBytes.size.toLong() + fileLen +
+                uidElem.size.toLong()
+            val afSizeBytes = encodeVintSize(afPayloadSize)
+            val afHeader = ByteArray(attachedFileIdBytes.size + afSizeBytes.size)
+            System.arraycopy(attachedFileIdBytes, 0, afHeader, 0, attachedFileIdBytes.size)
+            System.arraycopy(afSizeBytes, 0, afHeader, attachedFileIdBytes.size, afSizeBytes.size)
+
+            prepared.add(
+                PreparedAttachment(
+                    file = att.file,
+                    fileLen = fileLen,
+                    nameElem = nameElem,
+                    mimeElem = mimeElem,
+                    uidElem = uidElem,
+                    dataIdBytes = dataIdBytes,
+                    dataSizeBytes = dataSizeBytes,
+                    attachedFileHeader = afHeader
+                )
+            )
+            totalFontBytes += fileLen
+            totalAttachmentsPayload += afHeader.size.toLong() + afPayloadSize
+        }
+
+        if (prepared.isEmpty()) return
+        out.write(encodeId(0x1941A469))
+        out.write(encodeVintSize(totalAttachmentsPayload))
+        val buf = ByteArray(64 * 1024)
+        for (item in prepared) {
+            out.write(item.attachedFileHeader)
+            out.write(item.nameElem)
+            out.write(item.mimeElem)
+            out.write(item.dataIdBytes)
+            out.write(item.dataSizeBytes)
+            var remaining = item.fileLen
+            FileInputStream(item.file).use { fis ->
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val r = fis.read(buf, 0, toRead)
+                    if (r <= 0) break
+                    out.write(buf, 0, r)
+                    remaining -= r
+                }
+            }
+            if (remaining > 0L) {
+                val zeros = ByteArray(minOf(buf.size.toLong(), remaining).toInt())
+                while (remaining > 0L) {
+                    val pad = minOf(zeros.size.toLong(), remaining).toInt()
+                    out.write(zeros, 0, pad)
+                    remaining -= pad
+                }
+            }
+            out.write(item.uidElem)
+        }
     }
 
     private fun buildCuesElement(cues: List<CuePoint>): ByteArray {

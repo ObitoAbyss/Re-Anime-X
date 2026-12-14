@@ -441,6 +441,8 @@ object MediaHttpClient {
             }
             if (req.byteRangeStart != null && req.byteRangeEnd != null) {
                 rb.header("Range", "bytes=${req.byteRangeStart}-${req.byteRangeEnd}")
+            } else if (req.byteRangeStart != null && req.byteRangeStart > 0L) {
+                rb.header("Range", "bytes=${req.byteRangeStart}-")
             }
             activeHeaders.forEach { (k, v) -> rb.header(k, v) }
 
@@ -542,6 +544,58 @@ object MediaHttpClient {
             }
         }
         return written
+    }
+
+    data class ResumeContentRange(
+        val start: Long,
+        val end: Long,
+        val total: Long?
+    )
+
+    /**
+     * Validates an HTTP 206 `Content-Range` header for an open-ended resume request (`Range: bytes=<expectedStart>-`).
+     * Requires `start == expectedStart`, `end >= start`, and when total length is present, `total > end`.
+     */
+    internal fun parseAndValidateResumeContentRange(header: String?, expectedStart: Long): ResumeContentRange? {
+        if (header.isNullOrBlank() || expectedStart < 0L) return null
+        val m = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE).matchEntire(header.trim()) ?: return null
+        val start = m.groupValues[1].toLongOrNull() ?: return null
+        val end = m.groupValues[2].toLongOrNull() ?: return null
+        if (start != expectedStart || end < start) return null
+        val totalStr = m.groupValues[3]
+        val total = if (totalStr == "*") {
+            null
+        } else {
+            val t = totalStr.toLongOrNull() ?: return null
+            if (t <= end) return null
+            t
+        }
+        return ResumeContentRange(start = start, end = end, total = total)
+    }
+
+    /**
+     * Opens a direct media stream using the shared validated OkHttp transport with manual bounded redirects,
+     * DNS IP restriction checks, optional open-ended `Range: bytes=<resumeFrom>-`, and immediate `Call.cancel()`
+     * on coroutine cancellation.
+     */
+    internal suspend fun <T> openDirectStream(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        resumeFrom: Long = 0L,
+        allowLocalTest: Boolean = false,
+        block: suspend (Response, URI) -> T
+    ): T {
+        currentCoroutineContext().ensureActive()
+        val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
+        val req = HttpRequest(
+            url = initialUri.toString(),
+            headers = headers,
+            byteRangeStart = if (resumeFrom > 0L) resumeFrom else null,
+            byteRangeEnd = null,
+            isBinaryMedia = true,
+            allowLocalTest = allowLocalTest
+        )
+        return openFollowingRedirects(req, initialUri, block)
     }
 
     private fun isContentRangeMatching(header: String?, reqStart: Long, reqEnd: Long): Boolean {

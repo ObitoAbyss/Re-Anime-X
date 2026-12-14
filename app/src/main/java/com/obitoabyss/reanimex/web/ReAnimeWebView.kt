@@ -1365,10 +1365,7 @@ class ReAnimeWebController(
             val allAudFlag = if (currentSettings.downloadAllAudio) "true" else "false"
             view.evaluateJavascript("try{window.__rxDownloadAllAudio=$allAudFlag;}catch(_){}", null)
             if (url != null && (url.contains("/watch/") || url.contains("/anime/") || url.contains("/watchlist") || url.contains(OFFLINE_LOCAL_HOST))) {
-                java.util.concurrent.Executors.newSingleThreadExecutor().execute {
-                    val json = runCatching { hlsPrefetchEngine.exportDownloadsJson() }.getOrNull() ?: return@execute
-                    pushDownloadsJson(json)
-                }
+                onRequestDownloadsJson()
             }
             if (!isBackgroundDownloadOnly && url != null && url.startsWith("https://")) {
                 val rpcJs = """
