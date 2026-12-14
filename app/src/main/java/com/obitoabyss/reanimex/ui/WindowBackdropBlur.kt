@@ -27,12 +27,137 @@ import kotlin.math.max
 import kotlin.math.min
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import android.view.Window
+import androidx.activity.ComponentDialog
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.compose.runtime.rememberCompositionContext
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.findViewTreeViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.findViewTreeSavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 /**
  * Holds a blurred full-window snapshot (captured via PixelCopy when a sheet opens) so sheets
  * can blur strictly inside their own rounded clip bounds while the screen above remains sharp.
  */
 val LocalSheetBackdropBitmap = compositionLocalOf<ImageBitmap?> { null }
+
+/**
+ * Observes Android 12+ (API 31+) SurfaceFlinger cross-window blur availability dynamically
+ * (reacts to Battery Saver / OEM blur toggles in real time; returns false on Android < 12).
+ */
+@Composable
+fun rememberLiveWindowBlurAvailable(): Boolean {
+    val context = LocalContext.current
+    var enabled by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+        )
+    }
+    DisposableEffect(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = runCatching { context.getSystemService(WindowManager::class.java) }.getOrNull()
+            if (wm != null) {
+                val listener = java.util.function.Consumer<Boolean> { isEnabled ->
+                    enabled = isEnabled
+                }
+                runCatching { wm.addCrossWindowBlurEnabledListener(listener) }
+                onDispose {
+                    runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+                }
+            } else {
+                onDispose {}
+            }
+        } else {
+            onDispose {}
+        }
+    }
+    return enabled
+}
+
+/**
+ * Hosts Compose content inside an Android [ComponentDialog] themed with
+ * [android.R.style.Theme_Translucent_NoTitleBar] so [Window.isTranslucent] is guaranteed true
+ * and Android 12+ SurfaceFlinger [Window.setBackgroundBlurRadius] actually renders live blur.
+ */
+@Composable
+fun TranslucentBlurDialog(
+    onDismissRequest: () -> Unit,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    configureWindow: (Window) -> Unit,
+    onWindowReady: (Window?) -> Unit = {},
+    content: @Composable () -> Unit
+) {
+    val hostView = LocalView.current
+    val parentComposition = rememberCompositionContext()
+    val currentOnDismiss = rememberUpdatedState(onDismissRequest)
+    val currentContent = rememberUpdatedState(content)
+    val currentConfigure = rememberUpdatedState(configureWindow)
+    val currentOnReady = rememberUpdatedState(onWindowReady)
+
+    DisposableEffect(hostView, dismissOnBackPress, dismissOnClickOutside) {
+        val dialog = ComponentDialog(hostView.context, android.R.style.Theme_Translucent_NoTitleBar)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(dismissOnBackPress)
+        dialog.setCanceledOnTouchOutside(dismissOnClickOutside)
+        dialog.setOnCancelListener { currentOnDismiss.value() }
+        dialog.onBackPressedDispatcher.addCallback(
+            dialog,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (dismissOnBackPress) currentOnDismiss.value()
+                }
+            }
+        )
+
+        val composeView = ComposeView(hostView.context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setParentCompositionContext(parentComposition)
+            setContent { currentContent.value() }
+        }
+        dialog.setContentView(composeView)
+
+        val win = dialog.window
+        if (win != null) {
+            val decor = win.decorView
+            decor.setViewTreeLifecycleOwner(hostView.findViewTreeLifecycleOwner())
+            decor.setViewTreeViewModelStoreOwner(hostView.findViewTreeViewModelStoreOwner())
+            decor.setViewTreeSavedStateRegistryOwner(hostView.findViewTreeSavedStateRegistryOwner())
+            decor.setViewTreeOnBackPressedDispatcherOwner(dialog)
+            currentConfigure.value(win)
+        }
+
+        runCatching { dialog.show() }
+        if (win != null) {
+            currentConfigure.value(win)
+        }
+        currentOnReady.value(win)
+
+        onDispose {
+            currentOnReady.value(null)
+            runCatching { composeView.disposeComposition() }
+            runCatching { if (dialog.isShowing) dialog.dismiss() }
+        }
+    }
+}
 
 /**
  * Draws the captured full-window blurred [backdrop] aligned to this composable's live window

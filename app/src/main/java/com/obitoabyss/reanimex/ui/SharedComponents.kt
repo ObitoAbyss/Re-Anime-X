@@ -81,6 +81,13 @@ import com.obitoabyss.reanimex.ui.theme.ObsidianInputBorder
 import com.obitoabyss.reanimex.ui.theme.ObsidianSurface
 import com.obitoabyss.reanimex.ui.theme.TextMuted
 import com.obitoabyss.reanimex.ui.theme.TextPrimary
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 
 /**
  * Public shared Re:anime X native Compose design-system primitives.
@@ -345,13 +352,15 @@ fun ReGlassDialog(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val blurUiActive = LocalBlurUiEnabled.current
+    val liveBlurAvailable = rememberLiveWindowBlurAvailable()
+    val useLiveBlur = blurUiActive && liveBlurAvailable
     val inheritedBackdrop = LocalSheetBackdropBitmap.current
     val context = LocalContext.current
     val density = LocalDensity.current
     var capturedBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(blurUiActive, inheritedBackdrop) {
-        if (blurUiActive && inheritedBackdrop == null && capturedBackdrop == null) {
+    LaunchedEffect(blurUiActive, useLiveBlur, inheritedBackdrop) {
+        if (blurUiActive && !useLiveBlur && inheritedBackdrop == null && capturedBackdrop == null) {
             val act = context.findHostActivity()
             if (act != null) {
                 captureWindowBlurredBackdrop(act) { bmp ->
@@ -363,59 +372,105 @@ fun ReGlassDialog(
 
     val effectiveBackdrop = inheritedBackdrop ?: capturedBackdrop
     val cardShape = RoundedCornerShape(16.dp)
-    val cardTint = if (blurUiActive && effectiveBackdrop != null) Color(0x9E080A10) else Color(0xF2080A10)
+    val cardTint = when {
+        useLiveBlur -> Color(0x780A0D14)
+        blurUiActive && effectiveBackdrop != null -> Color(0x9E080A10)
+        else -> Color(0xF2080A10)
+    }
     val cardBorder = if (blurUiActive) Color(0x38FFFFFF) else Color(0x22FFFFFF)
 
-    Dialog(
-        onDismissRequest = onDismissRequest,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
+    if (useLiveBlur) {
+        val cornerPx = with(density) { 16.dp.toPx() }
+        val borderPx = with(density) { 1.dp.toPx() }.toInt().coerceAtLeast(1)
+        val blurPx = with(density) { 22.dp.toPx() }.toInt().coerceIn(30, 64)
+        val screenW = context.resources.displayMetrics.widthPixels
+        val targetW = minOf(
+            (screenW - with(density) { 48.dp.toPx() }).toInt().coerceAtLeast(240),
+            with(density) { 360.dp.toPx() }.toInt()
         )
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0x66000000))
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    onClick = onDismissRequest
-                ),
-            contentAlignment = Alignment.Center
+        TranslucentBlurDialog(
+            onDismissRequest = onDismissRequest,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            configureWindow = { win ->
+                win.setFormat(PixelFormat.TRANSLUCENT)
+                win.setBackgroundDrawable(
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = cornerPx
+                        setColor(0x780A0D14)
+                        setStroke(borderPx, 0x38FFFFFF)
+                    }
+                )
+                win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                win.setDimAmount(0.45f)
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { win.setBackgroundBlurRadius(blurPx) }
+                }
+            }
         ) {
-            val winW = with(density) { maxWidth.toPx() }
-            val winH = with(density) { maxHeight.toPx() }
-            Box(
+            Column(
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = 360.dp)
                     .fillMaxWidth()
-                    .imePadding()
-                    .clip(cardShape)
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content
+            )
+        }
+    } else {
+        Dialog(
+            onDismissRequest = onDismissRequest,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x66000000))
                     .clickable(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() },
-                        onClick = {}
-                    )
+                        onClick = onDismissRequest
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                if (blurUiActive && effectiveBackdrop != null) {
-                    SheetBlurredBackdrop(
-                        backdrop = effectiveBackdrop,
-                        windowWidthPx = winW,
-                        windowHeightPx = winH,
-                        modifier = Modifier.matchParentSize()
+                val winW = with(density) { maxWidth.toPx() }
+                val winH = with(density) { maxHeight.toPx() }
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 360.dp)
+                        .fillMaxWidth()
+                        .imePadding()
+                        .clip(cardShape)
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onClick = {}
+                        )
+                ) {
+                    if (blurUiActive && effectiveBackdrop != null) {
+                        SheetBlurredBackdrop(
+                            backdrop = effectiveBackdrop,
+                            windowWidthPx = winW,
+                            windowHeightPx = winH,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(cardTint)
+                            .border(1.dp, cardBorder, cardShape)
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        content = content
                     )
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(cardTint)
-                        .border(1.dp, cardBorder, cardShape)
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    content = content
-                )
             }
         }
     }

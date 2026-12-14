@@ -13,4 +13,5 @@
 - **Startup & Lifecycle Safety**: Guarded `onResume()` extension scans against concurrent overlaps, removed ad-hoc single-thread executors in `ReAnimeWebView`, and hardened GitHub Actions release builds to fail fast on missing keystore secrets.
 
 ### UI / Polish
+- Upgraded Settings Sheet, Discord RPC Settings, and all modal popups to Android 12+ live hardware blur (with automatic PixelCopy fallback), smoothed the edge pill expand animation, and aligned Settings Sheet tabs to swipe cleanly edge-to-edge.
 - **Real Frosted Glass Blur Across All Popups**: Replaced opaque/unblurred dialogs with a shared full-window `ReGlassDialog` using pixel-aligned `PixelCopy` backdrop blur across all 9 confirmation, account, helper, offline, and DevTools popups.

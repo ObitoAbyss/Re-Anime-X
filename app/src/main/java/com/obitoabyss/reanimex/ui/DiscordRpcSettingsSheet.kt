@@ -92,6 +92,14 @@ import com.obitoabyss.reanimex.web.RpcPlaybackState
 import com.obitoabyss.reanimex.web.RpcSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 
 private val DiscordCardBg = Color(0xFF111214)
 private val DiscordInnerBg = Color(0xFF1E1F22)
@@ -190,20 +198,16 @@ fun DiscordRpcSettingsSheet(
     }
 
     val blurUiActive = LocalBlurUiEnabled.current
-    val sheetRootBg = if (blurUiActive) Color(0x9606080C) else Color(0xF2000000)
+    val useLiveWindowBlur = blurUiActive && rememberLiveWindowBlurAvailable()
+    val sheetRootBg = when {
+        useLiveWindowBlur -> Color.Transparent
+        blurUiActive -> Color(0x9606080C)
+        else -> Color(0xF2000000)
+    }
     val sheetBackdrop = LocalSheetBackdropBitmap.current
     val density = LocalDensity.current
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().blockUnderlyingTouchAndScroll()) {
-        val winW = with(density) { maxWidth.toPx() }
-        val winH = with(density) { maxHeight.toPx() }
-        if (blurUiActive && sheetBackdrop != null) {
-            SheetBlurredBackdrop(
-                backdrop = sheetBackdrop,
-                windowWidthPx = winW,
-                windowHeightPx = winH
-            )
-        }
+    val rpcContent: @Composable () -> Unit = {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1026,6 +1030,43 @@ fun DiscordRpcSettingsSheet(
             }
         }
     }
+    }
+
+    if (useLiveWindowBlur) {
+        val blurPx = with(density) { 26.dp.toPx() }.toInt().coerceIn(36, 76)
+        TranslucentBlurDialog(
+            onDismissRequest = onBack,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            configureWindow = { win ->
+                win.setFormat(PixelFormat.TRANSLUCENT)
+                win.setBackgroundDrawable(ColorDrawable(0x7206080C))
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                win.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { win.setBackgroundBlurRadius(blurPx) }
+                }
+            }
+        ) {
+            rpcContent()
+        }
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().blockUnderlyingTouchAndScroll()) {
+            val winW = with(density) { maxWidth.toPx() }
+            val winH = with(density) { maxHeight.toPx() }
+            if (blurUiActive && sheetBackdrop != null) {
+                SheetBlurredBackdrop(
+                    backdrop = sheetBackdrop,
+                    windowWidthPx = winW,
+                    windowHeightPx = winH
+                )
+            }
+            rpcContent()
+        }
     }
 }
 

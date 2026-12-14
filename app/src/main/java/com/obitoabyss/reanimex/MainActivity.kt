@@ -2801,37 +2801,45 @@ class MainActivity : FragmentActivity() {
                     runCatching { w.attributes = lp }
                 }
 
-                fun scheduleAutoCollapse() {
-                    collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
-                    val r = Runnable {
-                        if (curExpanded && !curDragging) {
-                            curExpanded = false
-                            applyShape()
-                            val targetX = if (curDockedRight) (containerWidthPx - collapsedWidthPx).coerceAtLeast(0f) else 0f
-                            applyWindowBounds(targetX, curY.coerceIn(minY, maxY), collapsedWidthPx, collapsedHeightPx)
-                            pillContentView.alpha = 0.35f
-                            pillContentView.animate().alpha(1f).setDuration(140L).start()
-                            pillContentView.invalidate()
-                        }
-                    }
-                    collapseRunnable = r
-                    collapseHandler.postDelayed(r, 3_000L)
-                }
-
                 fun setExpandedState(expanded: Boolean) {
                     collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
+                    snapAnimator?.cancel()
                     curExpanded = expanded
                     applyShape()
+                    val fromX = curX
+                    val fromY = curY
+                    val fromW = curW
+                    val fromH = curH
                     val nw = if (expanded) expandedSizePx else collapsedWidthPx
                     val nh = if (expanded) expandedSizePx else collapsedHeightPx
                     val targetX = if (curDockedRight) (containerWidthPx - nw).coerceAtLeast(0f) else 0f
-                    applyWindowBounds(targetX, curY.coerceIn(minY, maxY), nw, nh)
+                    val targetY = (fromY + (fromH - nh) / 2f).coerceIn(minY, maxY)
                     pillContentView.alpha = 0.25f
-                    pillContentView.scaleX = 0.82f
-                    pillContentView.scaleY = 0.82f
-                    pillContentView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).start()
-                    pillContentView.invalidate()
-                    if (expanded) scheduleAutoCollapse()
+                    pillContentView.scaleX = 0.85f
+                    pillContentView.scaleY = 0.85f
+                    pillContentView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(260L).start()
+                    snapAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 260L
+                        interpolator = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+                        addUpdateListener { va ->
+                            val f = va.animatedValue as Float
+                            applyWindowBounds(
+                                fromX + (targetX - fromX) * f,
+                                fromY + (targetY - fromY) * f,
+                                (fromW + (nw - fromW) * f).toInt().coerceAtLeast(1),
+                                (fromH + (nh - fromH) * f).toInt().coerceAtLeast(1)
+                            )
+                            pillContentView.invalidate()
+                        }
+                        start()
+                    }
+                    if (expanded) {
+                        val r = Runnable {
+                            if (curExpanded && !curDragging) setExpandedState(false)
+                        }
+                        collapseRunnable = r
+                        collapseHandler.postDelayed(r, 3_000L)
+                    }
                 }
 
                 applyShape()

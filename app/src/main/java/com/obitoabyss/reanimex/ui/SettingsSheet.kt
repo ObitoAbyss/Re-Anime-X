@@ -176,6 +176,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.view.Window
 
 private object RemoteImageCache {
     val mem = LruCache<String, Bitmap>(40)
@@ -489,39 +497,20 @@ fun SettingsSheet(
 
     val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     val sheetBackdrop = LocalSheetBackdropBitmap.current
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().blockUnderlyingTouchAndScroll()) {
-        val winW = with(density) { maxWidth.toPx() }
-        val winH = with(density) { maxHeight.toPx() }
-        // Scrim outside the sheet (keeps exposed webpage 100% sharp & unblurred)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = scrimAlpha.value }
-                .background(Color(0x55000000))
-                .clickable(onClick = animateDismiss)
-        )
-        // In-window Draggable Frosted Glass Bottom Sheet (blur strictly clipped inside sheetShape)
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .fillMaxHeight(0.88f)
-                .graphicsLayer { translationY = sheetOffsetY.value }
-                .clip(sheetShape)
-                .border(1.dp, if (blurUiActive) Color(0x33FFFFFF) else Color(0x24FFFFFF), sheetShape)
-                .clickable(enabled = false) {}
-        ) {
-            if (blurUiActive && sheetBackdrop != null) {
-                SheetBlurredBackdrop(
-                    backdrop = sheetBackdrop,
-                    windowWidthPx = winW,
-                    windowHeightPx = winH
-                )
-            }
+    val useLiveWindowBlur = blurUiActive && rememberLiveWindowBlurAvailable()
+
+    val sheetBody: @Composable (Modifier) -> Unit = { bodyMod ->
+        Box(modifier = bodyMod) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(if (blurUiActive) Color(0x9606080C) else Color(0xF2000000))
+                    .background(
+                        when {
+                            useLiveWindowBlur -> Color.Transparent
+                            blurUiActive -> Color(0x9606080C)
+                            else -> Color(0xF2000000)
+                        }
+                    )
             )
             val sheetNestedScroll = remember(dismissThresholdPx) {
                 object : NestedScrollConnection {
@@ -558,7 +547,7 @@ fun SettingsSheet(
                     }
                 }
             }
-            Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding().nestedScroll(sheetNestedScroll)) {
+            Column(modifier = Modifier.fillMaxSize().padding(bottom = if (useLiveWindowBlur) 20.dp else 0.dp).navigationBarsPadding().imePadding().nestedScroll(sheetNestedScroll)) {
                 val sheetTopDragMod = Modifier.pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragEnd = {
@@ -643,10 +632,9 @@ fun SettingsSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .fillMaxSize()
-                        .padding(horizontal = 14.dp)
                 ) {
             // ── Draggable Top Chrome (Header + Accounts + Tab Bar) ─────────────
-            Column(modifier = Modifier.fillMaxWidth().then(sheetTopDragMod)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).then(sheetTopDragMod)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -950,7 +938,8 @@ fun SettingsSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (page) {
@@ -983,6 +972,95 @@ fun SettingsSheet(
             }
                 }
                 }
+            }
+        }
+    }
+
+    if (useLiveWindowBlur) {
+        val hostView = LocalView.current
+        val cornerPx = with(density) { 20.dp.toPx() }
+        val borderPx = with(density) { 1.dp.toPx() }.toInt().coerceAtLeast(1)
+        val bottomHidePx = kotlin.math.ceil(cornerPx).toInt()
+        val blurPx = with(density) { 26.dp.toPx() }.toInt().coerceIn(36, 76)
+        val baseH = hostView.rootView.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
+        val sheetH = (baseH * 0.88f).toInt().coerceAtLeast(320)
+        var liveWindow by remember { mutableStateOf<Window?>(null) }
+
+        LaunchedEffect(liveWindow, bottomHidePx) {
+            val win = liveWindow ?: return@LaunchedEffect
+            snapshotFlow { Pair(sheetOffsetY.value, scrimAlpha.value) }.collect { (offY, scrim) ->
+                val lp = win.attributes
+                lp.y = -bottomHidePx - offY.toInt()
+                lp.dimAmount = (0.38f * scrim).coerceIn(0f, 0.42f)
+                runCatching { win.attributes = lp }
+            }
+        }
+
+        TranslucentBlurDialog(
+            onDismissRequest = animateDismiss,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            configureWindow = { win ->
+                win.setFormat(PixelFormat.TRANSLUCENT)
+                win.setBackgroundDrawable(
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = cornerPx
+                        setColor(0x6E06080C)
+                        setStroke(borderPx, 0x33FFFFFF)
+                    }
+                )
+                win.addFlags(
+                    WindowManager.LayoutParams.FLAG_DIM_BEHIND or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                )
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { win.setBackgroundBlurRadius(blurPx) }
+                }
+                val lp = win.attributes
+                lp.gravity = Gravity.BOTTOM or Gravity.FILL_HORIZONTAL
+                lp.width = WindowManager.LayoutParams.MATCH_PARENT
+                lp.height = sheetH + bottomHidePx
+                lp.y = -bottomHidePx - sheetOffsetY.value.toInt()
+                lp.dimAmount = (0.38f * scrimAlpha.value).coerceIn(0f, 0.42f)
+                win.attributes = lp
+            },
+            onWindowReady = { liveWindow = it }
+        ) {
+            sheetBody(Modifier.fillMaxSize())
+        }
+    } else {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().blockUnderlyingTouchAndScroll()) {
+            val winW = with(density) { maxWidth.toPx() }
+            val winH = with(density) { maxHeight.toPx() }
+            // Scrim outside the sheet (keeps exposed webpage 100% sharp & unblurred)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = scrimAlpha.value }
+                    .background(Color(0x55000000))
+                    .clickable(onClick = animateDismiss)
+            )
+            // In-window Draggable Frosted Glass Bottom Sheet (PixelCopy fallback)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.88f)
+                    .graphicsLayer { translationY = sheetOffsetY.value }
+                    .clip(sheetShape)
+                    .border(1.dp, if (blurUiActive) Color(0x33FFFFFF) else Color(0x24FFFFFF), sheetShape)
+                    .clickable(enabled = false) {}
+            ) {
+                if (blurUiActive && sheetBackdrop != null) {
+                    SheetBlurredBackdrop(
+                        backdrop = sheetBackdrop,
+                        windowWidthPx = winW,
+                        windowHeightPx = winH
+                    )
+                }
+                sheetBody(Modifier.fillMaxSize())
             }
         }
     }
