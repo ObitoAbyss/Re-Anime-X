@@ -2717,11 +2717,7 @@ class MainActivity : FragmentActivity() {
                 var collapseRunnable: Runnable? = null
 
                 fun applyShape() {
-                    bgDrawable.cornerRadii = when {
-                        curDragging -> floatArrayOf(cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx)
-                        curDockedRight -> floatArrayOf(cornerPx, cornerPx, 0f, 0f, 0f, 0f, cornerPx, cornerPx)
-                        else -> floatArrayOf(0f, 0f, cornerPx, cornerPx, cornerPx, cornerPx, 0f, 0f)
-                    }
+                    bgDrawable.cornerRadius = if (curExpanded || curDragging) cornerPx else (collapsedWidthPx / 2f)
                     bgDrawable.setStroke(borderPx, if (curDragging) 0xFFA3E635.toInt() else 0x48FFFFFF)
                 }
 
