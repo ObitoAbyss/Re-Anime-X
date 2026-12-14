@@ -2623,7 +2623,7 @@ class MainActivity : FragmentActivity() {
         }
 
         // ── Unified Native Draggable Floating Settings Pill (Online + Offline, UiLayer.FLOATING_CHROME) ──
-        if (!isFullscreenVideo && !isOfflineLandscape && !showSettings && !isInPipMode && !showSplash && settings.showFloatingSettingsButton) {
+        if (!isFullscreenVideo && !isOfflineLandscape && !showSettings && !isInPipMode && !showSplash && !isAppLockedState.value && settings.showFloatingSettingsButton) {
             var containerWidthPx by remember { mutableFloatStateOf(0f) }
             var containerHeightPx by remember { mutableFloatStateOf(0f) }
             Box(
@@ -2685,194 +2685,262 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Slim collapsible edge-line handle (10dp -> 48dp frosted Settings button on tap, 3s auto-collapse)
-            var isPillExpanded by remember { mutableStateOf(false) }
-            var pillBlurBackdrop by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+            // Translucent floating Dialog with Android 12+ SurfaceFlinger live hardware blur (16dp <-> 48dp, 120 FPS native drag)
+            val collapsedWidthPx = with(density) { 16.dp.toPx() }.toInt().coerceAtLeast(1)
+            val collapsedHeightPx = with(density) { 54.dp.toPx() }.toInt().coerceAtLeast(1)
+            val expandedSizePx = with(density) { 48.dp.toPx() }.toInt().coerceAtLeast(1)
+            val cornerPx = with(density) { 12.dp.toPx() }
+            val borderPx = with(density) { 1.dp.toPx() }.toInt().coerceAtLeast(1)
+            val blurRadiusPx = with(density) { 18.dp.toPx() }.toInt().coerceIn(24, 64)
+            val touchSlop = remember { android.view.ViewConfiguration.get(this@MainActivity).scaledTouchSlop }
 
-            LaunchedEffect(isPillExpanded, isDragging, showSettings) {
-                if (isPillExpanded && !isDragging && !showSettings) {
-                    kotlinx.coroutines.delay(3_000L)
-                    isPillExpanded = false
-                    pillBlurBackdrop = null
+            DisposableEffect(containerWidthPx, containerHeightPx, settings.fabDockedRight, fixedYRatio, blurUiActive) {
+                val dialog = android.app.Dialog(this@MainActivity, android.R.style.Theme_Translucent_NoTitleBar)
+                dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+                dialog.setCancelable(false)
+
+                val bgDrawable = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    setColor(if (blurUiActive) 0x520C1017 else 0xF0080A10.toInt())
+                    setStroke(borderPx, 0x48FFFFFF)
                 }
-            }
 
-            val expandedVisualWidthDp = 48.dp
-            val collapsedVisualWidthDp = 11.dp
-            val expandedVisualHeightDp = 48.dp
-            val collapsedVisualHeightDp = 54.dp
+                var curDockedRight = settings.fabDockedRight
+                var curExpanded = false
+                var curDragging = false
+                var curW = collapsedWidthPx
+                var curH = collapsedHeightPx
+                var curX = if (curDockedRight) (containerWidthPx - curW).coerceAtLeast(0f) else 0f
+                var curY = (containerHeightPx * fixedYRatio).coerceIn(minY, maxY)
+                var snapAnimator: android.animation.ValueAnimator? = null
+                val collapseHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                var collapseRunnable: Runnable? = null
 
-            val visualWidthDp by androidx.compose.animation.core.animateDpAsState(
-                targetValue = if (isPillExpanded || isDragging) expandedVisualWidthDp else collapsedVisualWidthDp,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-                label = "pillWidth"
-            )
-            val visualHeightDp by androidx.compose.animation.core.animateDpAsState(
-                targetValue = if (isPillExpanded || isDragging) expandedVisualHeightDp else collapsedVisualHeightDp,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-                label = "pillHeight"
-            )
-
-            val tabShape = when {
-                isDragging -> RoundedCornerShape(14.dp)
-                isDockedRight -> RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-                else -> RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 12.dp, bottomEnd = 12.dp)
-            }
-
-            val hitWidthDp = if (isPillExpanded || isDragging) expandedVisualWidthDp else 26.dp
-            val hitWidthPx = with(density) { hitWidthDp.toPx() }
-            val currentRightEdgeX = (containerWidthPx - hitWidthPx).coerceAtLeast(0f)
-
-            LaunchedEffect(currentRightEdgeX, isDockedRight, isDragging) {
-                if (!isDragging) {
-                    animX.snapTo(if (isDockedRight) currentRightEdgeX else 0f)
-                }
-            }
-
-            Box(
-                contentAlignment = if (isDragging) Alignment.Center else if (isDockedRight) Alignment.CenterEnd else Alignment.CenterStart,
-                modifier = Modifier
-                    .size(width = hitWidthDp, height = collapsedVisualHeightDp)
-                    .graphicsLayer {
-                        translationX = animX.value
-                        translationY = animY.value
-                        scaleX = if (isDragging) 1.06f else 1f
-                        scaleY = if (isDragging) 1.06f else 1f
-                        alpha = if (isFullscreenVideo && !isDragging && !isPillExpanded) 0.36f else 1f
+                fun applyShape() {
+                    bgDrawable.cornerRadii = when {
+                        curDragging -> floatArrayOf(cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx)
+                        curDockedRight -> floatArrayOf(cornerPx, cornerPx, 0f, 0f, 0f, 0f, cornerPx, cornerPx)
+                        else -> floatArrayOf(0f, 0f, cornerPx, cornerPx, cornerPx, cornerPx, 0f, 0f)
                     }
-                    .pointerInput(isPillExpanded, isDockedRight, blurUiActive) {
-                        detectTapGestures(
-                            onTap = {
-                                if (!isPillExpanded) {
-                                    if (blurUiActive) {
-                                        val expW = with(density) { expandedVisualWidthDp.toPx() }.toInt()
-                                        val expH = with(density) { expandedVisualHeightDp.toPx() }.toInt()
-                                        val leftPx = if (isDockedRight) (containerWidthPx - expW).toInt() else 0
-                                        val topPx = animY.value.toInt()
-                                        captureRegionBlurredBackdrop(
-                                            activity = this@MainActivity,
-                                            srcRect = android.graphics.Rect(leftPx, topPx, leftPx + expW, topPx + expH),
-                                            downscale = 0.45f,
-                                            blurRadius = 11
-                                        ) { bmp ->
-                                            pillBlurBackdrop = bmp
-                                            isPillExpanded = true
-                                        }
-                                    } else {
-                                        isPillExpanded = true
-                                    }
+                    bgDrawable.setStroke(borderPx, if (curDragging) 0xFFA3E635.toInt() else 0x48FFFFFF)
+                }
+
+                val pillContentView = object : View(this@MainActivity) {
+                    private val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeCap = android.graphics.Paint.Cap.ROUND
+                    }
+                    private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.FILL
+                    }
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        super.onDraw(canvas)
+                        val d = resources.displayMetrics.density
+                        if (curExpanded || curDragging) {
+                            val tint = if (curDragging) 0xFFA3E635.toInt() else 0xFFFFFFFF.toInt()
+                            strokePaint.color = tint
+                            fillPaint.color = tint
+                            val iconSz = 18f * d
+                            val ox = (width - iconSz) / 2f
+                            val oy = (height - iconSz) / 2f
+                            val strokeW = 1.65f * d
+                            strokePaint.strokeWidth = strokeW
+                            val knobR = 2.1f * d
+                            val rows = floatArrayOf(0.22f, 0.50f, 0.78f)
+                            val knobs = floatArrayOf(0.32f, 0.68f, 0.42f)
+                            for (i in 0..2) {
+                                val ry = oy + iconSz * rows[i]
+                                val kx = ox + iconSz * knobs[i]
+                                canvas.drawLine(ox + strokeW, ry, ox + iconSz - strokeW, ry, strokePaint)
+                                canvas.drawCircle(kx, ry, knobR, fillPaint)
+                            }
+                        } else {
+                            fillPaint.color = 0xD8FFFFFF.toInt()
+                            val barW = 3f * d
+                            val barH = 22f * d
+                            val left = (width - barW) / 2f
+                            val top = (height - barH) / 2f
+                            canvas.drawRoundRect(left, top, left + barW, top + barH, barW / 2f, barW / 2f, fillPaint)
+                        }
+                    }
+                }
+
+                val rootView = object : FrameLayout(this@MainActivity) {
+                    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                        super.onLayout(changed, left, top, right, bottom)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val w = right - left
+                            val h = bottom - top
+                            if (w > 0 && h > 0) {
+                                systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
+                            }
+                        }
+                    }
+                }.apply {
+                    contentDescription = "Re:anime X Settings"
+                    addView(
+                        pillContentView,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+
+                fun applyWindowBounds(nx: Float, ny: Float, nw: Int, nh: Int) {
+                    curX = nx
+                    curY = ny
+                    curW = nw
+                    curH = nh
+                    val w = dialog.window ?: return
+                    val lp = w.attributes
+                    lp.x = nx.toInt()
+                    lp.y = ny.toInt()
+                    lp.width = nw
+                    lp.height = nh
+                    runCatching { w.attributes = lp }
+                }
+
+                fun scheduleAutoCollapse() {
+                    collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
+                    val r = Runnable {
+                        if (curExpanded && !curDragging) {
+                            curExpanded = false
+                            applyShape()
+                            val targetX = if (curDockedRight) (containerWidthPx - collapsedWidthPx).coerceAtLeast(0f) else 0f
+                            applyWindowBounds(targetX, curY.coerceIn(minY, maxY), collapsedWidthPx, collapsedHeightPx)
+                            pillContentView.alpha = 0.35f
+                            pillContentView.animate().alpha(1f).setDuration(140L).start()
+                            pillContentView.invalidate()
+                        }
+                    }
+                    collapseRunnable = r
+                    collapseHandler.postDelayed(r, 3_000L)
+                }
+
+                fun setExpandedState(expanded: Boolean) {
+                    collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
+                    curExpanded = expanded
+                    applyShape()
+                    val nw = if (expanded) expandedSizePx else collapsedWidthPx
+                    val nh = if (expanded) expandedSizePx else collapsedHeightPx
+                    val targetX = if (curDockedRight) (containerWidthPx - nw).coerceAtLeast(0f) else 0f
+                    applyWindowBounds(targetX, curY.coerceIn(minY, maxY), nw, nh)
+                    pillContentView.alpha = 0.25f
+                    pillContentView.scaleX = 0.82f
+                    pillContentView.scaleY = 0.82f
+                    pillContentView.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150L).start()
+                    pillContentView.invalidate()
+                    if (expanded) scheduleAutoCollapse()
+                }
+
+                applyShape()
+                dialog.setContentView(rootView)
+                val win = dialog.window
+                if (win != null) {
+                    win.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                    win.setBackgroundDrawable(bgDrawable)
+                    win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.addFlags(
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                    )
+                    if (blurUiActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
+                    }
+                    val lp = win.attributes
+                    lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                    lp.width = curW
+                    lp.height = curH
+                    lp.x = curX.toInt()
+                    lp.y = curY.toInt()
+                    win.attributes = lp
+                }
+
+                var downRawX = 0f
+                var downRawY = 0f
+                var startWinX = 0f
+                var startWinY = 0f
+
+                rootView.setOnTouchListener { _, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            snapAnimator?.cancel()
+                            collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
+                            downRawX = ev.rawX
+                            downRawY = ev.rawY
+                            startWinX = curX
+                            startWinY = curY
+                            curDragging = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = ev.rawX - downRawX
+                            val dy = ev.rawY - downRawY
+                            if (!curDragging && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
+                                curDragging = true
+                                applyShape()
+                                if (curW != expandedSizePx || curH != expandedSizePx) {
+                                    val centeredX = (startWinX - (expandedSizePx - curW) / 2f).coerceIn(0f, (containerWidthPx - expandedSizePx).coerceAtLeast(0f))
+                                    startWinX = centeredX
+                                    applyWindowBounds(centeredX, startWinY, expandedSizePx, expandedSizePx)
+                                }
+                                pillContentView.invalidate()
+                            }
+                            if (curDragging) {
+                                val maxDragX = (containerWidthPx - expandedSizePx).coerceAtLeast(0f)
+                                val nx = (startWinX + dx).coerceIn(0f, maxDragX)
+                                val ny = (startWinY + dy).coerceIn(minY, maxY)
+                                applyWindowBounds(nx, ny, expandedSizePx, expandedSizePx)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (!curDragging && ev.actionMasked == MotionEvent.ACTION_UP) {
+                                if (!curExpanded) {
+                                    setExpandedState(true)
                                 } else {
-                                    isPillExpanded = false
-                                    pillBlurBackdrop = null
+                                    setExpandedState(false)
                                     openSettingsAction()
                                 }
-                            }
-                        )
-                    }
-                    .pointerInput(containerWidthPx, minY, maxY) {
-                        detectDragGestures(
-                            onDragStart = {
-                                isDragging = true
-                                pillBlurBackdrop = null
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                val centerX = animX.value + (with(density) { expandedVisualWidthDp.toPx() } / 2f)
+                            } else {
+                                curDragging = false
+                                val centerX = curX + (curW / 2f)
                                 val snapRight = centerX >= (containerWidthPx / 2f)
-                                isDockedRight = snapRight
-                                val targetHitPx = with(density) { (if (isPillExpanded) expandedVisualWidthDp else 26.dp).toPx() }
-                                val targetX = if (snapRight) (containerWidthPx - targetHitPx).coerceAtLeast(0f) else 0f
-                                val targetY = animY.value.coerceIn(minY, maxY)
+                                curDockedRight = snapRight
+                                curExpanded = false
+                                applyShape()
+                                val finalW = collapsedWidthPx
+                                val finalH = collapsedHeightPx
+                                val targetX = if (snapRight) (containerWidthPx - finalW).coerceAtLeast(0f) else 0f
+                                val targetY = curY.coerceIn(minY, maxY)
                                 val yRatio = (targetY / containerHeightPx).coerceIn(0.08f, 0.82f)
                                 settings = sitePrefs.saveFabPosition(snapRight, yRatio)
-                                scope.launch {
-                                    launch {
-                                        animX.animateTo(
-                                            targetValue = targetX,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        )
+                                val fromX = curX
+                                applyWindowBounds(fromX, targetY, finalW, finalH)
+                                pillContentView.invalidate()
+                                snapAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                                    duration = 200L
+                                    interpolator = android.view.animation.DecelerateInterpolator()
+                                    addUpdateListener { va ->
+                                        val f = va.animatedValue as Float
+                                        applyWindowBounds(fromX + (targetX - fromX) * f, targetY, finalW, finalH)
                                     }
-                                    launch {
-                                        animY.animateTo(
-                                            targetValue = targetY,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
-                                            )
-                                        )
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                val targetHitPx = with(density) { (if (isPillExpanded) expandedVisualWidthDp else 26.dp).toPx() }
-                                val targetX = if (isDockedRight) (containerWidthPx - targetHitPx).coerceAtLeast(0f) else 0f
-                                scope.launch {
-                                    animX.animateTo(targetX, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val maxDragX = (containerWidthPx - with(density) { expandedVisualWidthDp.toPx() }).coerceAtLeast(0f)
-                                val nextX = (animX.targetValue + dragAmount.x).coerceIn(0f, maxDragX)
-                                val nextY = (animY.targetValue + dragAmount.y).coerceIn(minY, maxY)
-                                scope.launch {
-                                    animX.snapTo(nextX)
-                                    animY.snapTo(nextY)
+                                    start()
                                 }
                             }
-                        )
+                            true
+                        }
+                        else -> false
                     }
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(width = visualWidthDp, height = visualHeightDp)
-                        .clip(tabShape)
-                        .background(
-                            if (blurUiActive) {
-                                if (isPillExpanded && pillBlurBackdrop != null) Color(0x6E0C1017) else Color(0xA60C1017)
-                            } else {
-                                Color(0xF0000000)
-                            }
-                        )
-                        .border(
-                            BorderStroke(1.dp, if (isDragging) LimeAccent else Color(0x48FFFFFF)),
-                            tabShape
-                        )
-                ) {
-                    val bmp = pillBlurBackdrop
-                    if (blurUiActive && isPillExpanded && !isDragging && bmp != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0x6E0C1017))
-                        )
-                    }
-                    if (isPillExpanded || isDragging) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = "Re:anime X Settings",
-                            tint = if (isDragging) LimeAccent else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 3.dp, height = 22.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xCCFFFFFF))
-                        )
-                    }
+                }
+
+                runCatching { dialog.show() }
+                onDispose {
+                    collapseRunnable?.let { collapseHandler.removeCallbacks(it) }
+                    runCatching { snapAnimator?.cancel() }
+                    runCatching { if (dialog.isShowing) dialog.dismiss() }
                 }
             }
         }

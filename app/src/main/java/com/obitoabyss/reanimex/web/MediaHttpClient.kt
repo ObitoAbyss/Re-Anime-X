@@ -68,7 +68,7 @@ object MediaHttpClient {
 
     private val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -128,7 +128,8 @@ object MediaHttpClient {
         val byteRangeEnd: Long? = null,
         val isBinaryMedia: Boolean = true,
         val allowLocalTest: Boolean = false,
-        val callTimeoutMs: Long = 0L
+        val callTimeoutMs: Long = 0L,
+        val onBytesRead: ((Long) -> Unit)? = null
     )
 
     sealed class FetchResult {
@@ -379,7 +380,7 @@ object MediaHttpClient {
                 if (!isContentRangeMatching(cr, req.byteRangeStart!!, req.byteRangeEnd!!)) {
                     return FetchResult.ValidationError("Mismatched Content-Range: $cr")
                 }
-                val written = copyStreamChecked(body.byteStream(), dest, expectedRangeLen, maxBytes, expectedExactLen = expectedRangeLen)
+                val written = copyStreamChecked(body.byteStream(), dest, expectedRangeLen, maxBytes, expectedExactLen = expectedRangeLen, onBytesRead = req.onBytesRead)
                 return if (written >= 0L) {
                     FetchResult.Success(written, finalUri, code)
                 } else {
@@ -412,7 +413,8 @@ object MediaHttpClient {
             dest = dest,
             expectedContentLength = declaredLen,
             maxBytes = maxBytes,
-            expectedExactLen = if (declaredLen > 0L) declaredLen else -1L
+            expectedExactLen = if (declaredLen > 0L) declaredLen else -1L,
+            onBytesRead = req.onBytesRead
         )
         return if (written < 0L) {
             runCatching { dest.delete() }
@@ -497,7 +499,8 @@ object MediaHttpClient {
         dest: File,
         expectedContentLength: Long,
         maxBytes: Long,
-        expectedExactLen: Long
+        expectedExactLen: Long,
+        onBytesRead: ((Long) -> Unit)? = null
     ): Long {
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -509,6 +512,7 @@ object MediaHttpClient {
                     val n = inp.read(buf)
                     if (n <= 0) break
                     total += n
+                    onBytesRead?.invoke(n.toLong())
                     if (maxBytes > 0L && total > maxBytes) return -1L
                     if (maxBytes <= 0L && total >= nextSpaceCheckAt) {
                         if (!hasEnoughFreeSpace(dest, MIN_FREE_DISK_BYTES)) return -1L

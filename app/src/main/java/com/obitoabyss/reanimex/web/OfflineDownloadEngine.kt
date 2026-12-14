@@ -1180,6 +1180,25 @@ class OfflineDownloadEngine(
         val speedWindowBytes = AtomicLong(0L)
         val lastSpeedCalcMs = AtomicLong(0L)
         val smoothedSpeedBps = AtomicLong(0L)
+        val lastNetworkByteMs = AtomicLong(System.currentTimeMillis())
+
+        fun recordNetworkBytes(delta: Long) {
+            if (delta <= 0L) return
+            val nowMs = System.currentTimeMillis()
+            lastNetworkByteMs.set(nowMs)
+            if (lastSpeedCalcMs.get() == 0L) {
+                lastSpeedCalcMs.compareAndSet(0L, nowMs - 250L)
+            }
+            val winBytes = speedWindowBytes.addAndGet(delta)
+            val prevMs = lastSpeedCalcMs.get()
+            val elapsedMs = nowMs - prevMs
+            if (elapsedMs >= 500L && lastSpeedCalcMs.compareAndSet(prevMs, nowMs)) {
+                speedWindowBytes.addAndGet(-winBytes)
+                val instBps = (winBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
+                val prevSpd = smoothedSpeedBps.get()
+                smoothedSpeedBps.set(if (prevSpd <= 0L) instBps else ((prevSpd * 3L + instBps * 2L) / 5L))
+            }
+        }
 
         val fatalError = AtomicReference<String?>(null)
         val abortFlag = AtomicInteger(0)
@@ -1193,7 +1212,7 @@ class OfflineDownloadEngine(
         val usesLocalExtProxy = segments.firstOrNull { !it.isGap }?.url?.let { u ->
             runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(u)) }.getOrDefault(false)
         } ?: false
-        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 16
+        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 8
         val workerCount = minOf(configuredWorkerCount.coerceIn(2, maxWorkersForTrack), (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
@@ -1223,7 +1242,8 @@ class OfflineDownloadEngine(
                         byteRangeEnd = seg.byteRange?.endInclusive,
                         isBinaryMedia = true,
                         allowLocalTest = allowLocalTestUrls,
-                        callTimeoutMs = 25_000L
+                        callTimeoutMs = 90_000L,
+                        onBytesRead = { delta -> recordNetworkBytes(delta) }
                     )
                     when (val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)) {
                         is MediaHttpClient.FetchResult.Success -> {
@@ -1243,19 +1263,7 @@ class OfflineDownloadEngine(
                                 segmentFailures[idx] = "Segment #$idx rejected: ${prepRes.reason}"
                                 continue
                             }
-                            val nowMs = System.currentTimeMillis()
-                            if (lastSpeedCalcMs.get() == 0L) {
-                                lastSpeedCalcMs.compareAndSet(0L, nowMs - 250L)
-                            }
-                            val winBytes = speedWindowBytes.addAndGet(res.bytesWritten)
-                            val prevMs = lastSpeedCalcMs.get()
-                            val elapsedMs = nowMs - prevMs
-                            if (elapsedMs >= 450L && lastSpeedCalcMs.compareAndSet(prevMs, nowMs)) {
-                                speedWindowBytes.addAndGet(-winBytes)
-                                val instBps = (winBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
-                                val prevSpd = smoothedSpeedBps.get()
-                                smoothedSpeedBps.set(if (prevSpd <= 0L) instBps else ((prevSpd + instBps) / 2L))
-                            }
+                            // Live speed is already tracked per 64 KB chunk via onBytesRead (avoids double-counting)
                         }
                         is MediaHttpClient.FetchResult.HttpError -> {
                             runCatching { tmpFile.delete() }
@@ -1321,10 +1329,15 @@ class OfflineDownloadEngine(
                                 break
                             }
                             val nowWaitMs = System.currentTimeMillis()
-                            if (nowWaitMs - lastWriteMs >= 2_000L && nowWaitMs - lastStallEmitMs >= 2_000L) {
+                            if (nowWaitMs - lastStallEmitMs >= 500L) {
                                 lastStallEmitMs = nowWaitMs
-                                smoothedSpeedBps.set(0L)
-                                emitCommittedProgress(cleanKey, tracker, currentOffset, 0L, force = true, originatingGen = originatingGen)
+                                val idleNetMs = nowWaitMs - lastNetworkByteMs.get()
+                                if (idleNetMs >= 6_000L) {
+                                    smoothedSpeedBps.set(0L)
+                                    emitCommittedProgress(cleanKey, tracker, currentOffset, 0L, force = true, originatingGen = originatingGen)
+                                } else {
+                                    emitCommittedProgress(cleanKey, tracker, currentOffset, smoothedSpeedBps.get(), force = false, originatingGen = originatingGen)
+                                }
                             }
                             delay(20L)
                             continue
@@ -1519,7 +1532,7 @@ class OfflineDownloadEngine(
                         byteRangeEnd = mapSpec.byteRange?.endInclusive,
                         isBinaryMedia = true,
                         allowLocalTest = allowLocalTestUrls,
-                        callTimeoutMs = 25_000L
+                        callTimeoutMs = 90_000L
                     )
                     val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
                     if (fetchRes !is MediaHttpClient.FetchResult.Success) {
@@ -1559,7 +1572,7 @@ class OfflineDownloadEngine(
                     byteRangeEnd = seg.byteRange?.endInclusive,
                     isBinaryMedia = true,
                     allowLocalTest = allowLocalTestUrls,
-                    callTimeoutMs = 25_000L
+                    callTimeoutMs = 90_000L
                 )
                 val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
                 if (fetchRes !is MediaHttpClient.FetchResult.Success) {
