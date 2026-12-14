@@ -97,6 +97,8 @@ data class AppSettings(
     val appLockHideRecents: Boolean = false,
     val appLockRecentsMode: String = SitePrefs.RECENTS_OFF,
     val appLockPin: String = "",
+    val appLockAuthType: String = SitePrefs.APPLOCK_AUTH_BIOMETRIC,
+    val appLockBiometricEnabled: Boolean = true,
     val offlineAutoPlay: Boolean = true,
     val offlineAutoNext: Boolean = true,
     val offlineAutoSkipIntroOutro: Boolean = false,
@@ -224,6 +226,10 @@ class SitePrefs(context: Context) {
                 ?.takeIf { it in VALID_RECENTS_MODES }
                 ?: if (prefs.getBoolean(KEY_APPLOCK_HIDE_RECENTS, false)) RECENTS_BLACK else RECENTS_OFF,
             appLockPin = prefs.getString(KEY_APPLOCK_PIN, "").orEmpty(),
+            appLockAuthType = prefs.getString(KEY_APPLOCK_AUTH_TYPE, null)
+                ?.takeIf { it in VALID_APPLOCK_AUTH_TYPES }
+                ?: if (prefs.getString(KEY_APPLOCK_PIN, "").orEmpty().isNotBlank()) APPLOCK_AUTH_DIGITS else APPLOCK_AUTH_BIOMETRIC,
+            appLockBiometricEnabled = prefs.getBoolean(KEY_APPLOCK_BIOMETRIC, true),
             offlineAutoPlay = prefs.getBoolean(KEY_OFFLINE_AUTO_PLAY, true),
             offlineAutoNext = prefs.getBoolean(KEY_OFFLINE_AUTO_NEXT, true),
             offlineAutoSkipIntroOutro = prefs.getBoolean(KEY_OFFLINE_AUTO_SKIP, false),
@@ -291,7 +297,9 @@ class SitePrefs(context: Context) {
         timeoutMin: Int? = null,
         hideRecents: Boolean? = null,
         pin: String? = null,
-        recentsMode: String? = null
+        recentsMode: String? = null,
+        authType: String? = null,
+        biometricEnabled: Boolean? = null
     ): AppSettings {
         val ed = prefs.edit()
         if (enabled != null) ed.putBoolean(KEY_APPLOCK_ENABLED, enabled)
@@ -304,7 +312,26 @@ class SitePrefs(context: Context) {
             ed.putString(KEY_APPLOCK_RECENTS_MODE, recentsMode)
             ed.putBoolean(KEY_APPLOCK_HIDE_RECENTS, recentsMode == RECENTS_BLACK)
         }
-        if (pin != null) ed.putString(KEY_APPLOCK_PIN, pin.filter { it.isDigit() }.take(6))
+        val activeAuth = if (authType != null && authType in VALID_APPLOCK_AUTH_TYPES) {
+            ed.putString(KEY_APPLOCK_AUTH_TYPE, authType)
+            if (authType == APPLOCK_AUTH_BIOMETRIC) {
+                ed.putBoolean(KEY_APPLOCK_BIOMETRIC, true)
+            }
+            authType
+        } else {
+            prefs.getString(KEY_APPLOCK_AUTH_TYPE, APPLOCK_AUTH_BIOMETRIC) ?: APPLOCK_AUTH_BIOMETRIC
+        }
+        if (biometricEnabled != null) {
+            ed.putBoolean(KEY_APPLOCK_BIOMETRIC, biometricEnabled)
+        }
+        if (pin != null) {
+            val sanitized = if (activeAuth == APPLOCK_AUTH_PASSWORD) {
+                pin.trim().take(32)
+            } else {
+                pin.filter { it.isDigit() }.take(8)
+            }
+            ed.putString(KEY_APPLOCK_PIN, sanitized)
+        }
         ed.apply()
         return load()
     }
@@ -746,6 +773,12 @@ class SitePrefs(context: Context) {
         const val RECENTS_BLACK = "black"
         val VALID_RECENTS_MODES = setOf(RECENTS_OFF, RECENTS_BLUR, RECENTS_BLACK)
         private const val KEY_APPLOCK_PIN = "applock_pin"
+        private const val KEY_APPLOCK_AUTH_TYPE = "applock_auth_type"
+        private const val KEY_APPLOCK_BIOMETRIC = "applock_biometric_enabled"
+        const val APPLOCK_AUTH_DIGITS = "digits"
+        const val APPLOCK_AUTH_PASSWORD = "password"
+        const val APPLOCK_AUTH_BIOMETRIC = "biometric"
+        val VALID_APPLOCK_AUTH_TYPES = setOf(APPLOCK_AUTH_DIGITS, APPLOCK_AUTH_PASSWORD, APPLOCK_AUTH_BIOMETRIC)
 
         const val DL_QUALITY_AUTO = "auto"
         const val DL_QUALITY_1080 = "1080p"

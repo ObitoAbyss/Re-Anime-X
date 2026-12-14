@@ -321,6 +321,7 @@ fun SettingsSheet(
     var showPipEditor by remember { mutableStateOf(false) }
     var showDownloadOptionsSheet by remember { mutableStateOf(false) }
     var showDeveloperSheet by remember { mutableStateOf(false) }
+    var showAppLockSheet by remember { mutableStateOf(false) }
     var showClearAllConfirm by remember { mutableStateOf(false) }
     var pendingDeleteDownload by remember { mutableStateOf<EpisodeDownloadMeta?>(null) }
     val sheetScope = rememberCoroutineScope()
@@ -594,6 +595,7 @@ fun SettingsSheet(
                     showPipEditor -> "pip"
                     showDownloadOptionsSheet -> "dl_options"
                     showDeveloperSheet -> "developer"
+                    showAppLockSheet -> "applock"
                     else -> "main"
                 }
                 AnimatedContent(
@@ -627,6 +629,12 @@ fun SettingsSheet(
                         onClearDebugLogs = onClearDebugLogs,
                         onRefreshDebugLogs = onRefreshDebugLogs,
                         onBack = { showDeveloperSheet = false }
+                    )
+                } else if (subPage == "applock") {
+                    AppLockSubPage(
+                        settings = settings,
+                        onUpdateAppLock = actions.onUpdateAppLock,
+                        onBack = { showAppLockSheet = false }
                     )
                 } else Column(
                     modifier = Modifier
@@ -964,7 +972,8 @@ fun SettingsSheet(
                         state = state,
                         actions = actions,
                         openUrl = openUrl,
-                        onOpenDeveloper = { showDeveloperSheet = true }
+                        onOpenDeveloper = { showDeveloperSheet = true },
+                        onOpenAppLock = { showAppLockSheet = true }
                     )
                 }
                 Spacer(Modifier.height(18.dp))

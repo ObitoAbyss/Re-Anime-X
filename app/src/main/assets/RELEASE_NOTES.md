@@ -1,6 +1,7 @@
 # Re:anime X v1.0.4
 
 ### Features
+- Added a dedicated App Lock & Privacy sub-page with Digits, Password, and Biometric modes, mode-matched keyboards, and a pitch-black lock screen with an Unlock button.
 - **Slim Collapsible Edge Settings Handle with Live Blur**: Replaced the permanently expanded floating settings tab with a 16dp edge-line handle using a translucent Android 12+ SurfaceFlinger live-blur window (`Theme_Translucent_NoTitleBar` + `PixelFormat.TRANSLUCENT`), system Back-gesture exclusion, locked 120 FPS native dragging, 48dp tap-to-expand, and 3-second auto-collapse.
 
 ### Bug Fixes

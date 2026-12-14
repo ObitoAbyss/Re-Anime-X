@@ -127,8 +127,10 @@ data class SettingsActions(
         timeoutMin: Int?,
         hideRecents: Boolean?,
         pin: String?,
-        recentsMode: String?
-    ) -> Unit = { _, _, _, _, _ -> },
+        recentsMode: String?,
+        authType: String?,
+        biometricEnabled: Boolean?
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     val onShowCurrentChangelog: () -> Unit = {},
     val onReloadPage: () -> Unit,
     val onGoHome: () -> Unit

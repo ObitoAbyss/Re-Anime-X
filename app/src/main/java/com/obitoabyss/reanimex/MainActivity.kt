@@ -257,6 +257,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 
 private data class ActiveOfflineSession(
@@ -377,6 +382,8 @@ class MainActivity : FragmentActivity() {
     private val activeWebViewScrollYHolder = mutableIntStateOf(0)
     private val activeWebViewStretchYHolder = mutableStateOf(1f)
     private val isAppLockedState = mutableStateOf(false)
+    private val isRecentsCoverVisibleState = mutableStateOf(false)
+    private var recentsPrivacyCoverView: View? = null
     private var appBackgroundedAtMs: Long = 0L
     private val queueDeferReasonState = mutableStateOf<String?>(null)
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -485,10 +492,46 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun applyFlagSecure(hide: Boolean) {
-        if (hide) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            setRecentsScreenshotEnabled(!hide)
+            setTaskDescription(
+                ActivityManager.TaskDescription.Builder()
+                    .setBackgroundColor(android.graphics.Color.BLACK)
+                    .build()
+            )
+        } else {
+            if (hide) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    private fun setRecentsPrivacyCoverVisible(visible: Boolean) {
+        isRecentsCoverVisibleState.value = visible
+        val decor = window?.decorView as? ViewGroup ?: return
+        if (visible) {
+            val cover = recentsPrivacyCoverView ?: View(this).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
+                isClickable = true
+                isFocusable = true
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }.also {
+                recentsPrivacyCoverView = it
+                decor.addView(it)
+            }
+            if (cover.parent == null) {
+                decor.addView(cover)
+            }
+            cover.visibility = View.VISIBLE
+            cover.bringToFront()
+        } else {
+            recentsPrivacyCoverView?.visibility = View.GONE
         }
     }
 
@@ -1584,7 +1627,12 @@ class MainActivity : FragmentActivity() {
         applyFlagSecure(bootSettings.appLockRecentsMode == SitePrefs.RECENTS_BLACK)
         if (bootSettings.appLockEnabled) {
             isAppLockedState.value = true
-            mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 220L)
+            val shouldPromptBio = bootSettings.appLockAuthType == SitePrefs.APPLOCK_AUTH_BIOMETRIC ||
+                bootSettings.appLockBiometricEnabled ||
+                bootSettings.appLockPin.isBlank()
+            if (shouldPromptBio) {
+                mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 220L)
+            }
         }
         // Auto-resume interrupted DOWNLOADING episodes from prior session if allowed
         mainHandler.postDelayed({
@@ -2623,7 +2671,7 @@ class MainActivity : FragmentActivity() {
         }
 
         // ── Unified Native Draggable Floating Settings Pill (Online + Offline, UiLayer.FLOATING_CHROME) ──
-        if (!isFullscreenVideo && !isOfflineLandscape && !showSettings && !isInPipMode && !showSplash && !isAppLockedState.value && settings.showFloatingSettingsButton) {
+        if (!isFullscreenVideo && !isOfflineLandscape && !showSettings && !isInPipMode && !showSplash && !isAppLockedState.value && !isRecentsCoverVisibleState.value && settings.showFloatingSettingsButton) {
             var containerWidthPx by remember { mutableFloatStateOf(0f) }
             var containerHeightPx by remember { mutableFloatStateOf(0f) }
             Box(
@@ -2959,12 +3007,24 @@ class MainActivity : FragmentActivity() {
         if (isAppLocked) {
             var pinAttempt by remember { mutableStateOf("") }
             var pinError by remember { mutableStateOf(false) }
+            val hasSecret = settings.appLockPin.isNotBlank() && settings.appLockAuthType != SitePrefs.APPLOCK_AUTH_BIOMETRIC
+            val isDigitsMode = settings.appLockAuthType == SitePrefs.APPLOCK_AUTH_DIGITS
+            val showBioButton = settings.appLockAuthType == SitePrefs.APPLOCK_AUTH_BIOMETRIC || settings.appLockBiometricEnabled || !hasSecret
+            val tryUnlockSecret: () -> Unit = {
+                if (pinAttempt == settings.appLockPin) {
+                    isAppLockedState.value = false
+                    pinAttempt = ""
+                    pinError = false
+                } else {
+                    pinError = true
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(UiLayer.SPLASH + 5f)
                     .blockUnderlyingTouchAndScroll()
-                    .background(Color(0xFF08090D))
+                    .background(Color.Black)
                     .imePadding()
                     .clickable(enabled = true, onClick = {}),
                 contentAlignment = Alignment.Center
@@ -2980,47 +3040,96 @@ class MainActivity : FragmentActivity() {
                         modifier = Modifier.size(84.dp).clip(CircleShape)
                     )
                     Text("Re:anime X Locked", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text("Authenticate to continue watching", color = Color(0xFF9CA3AF), fontSize = 12.sp)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFFC6FF00))
-                            .clickable { triggerBiometricUnlock() }
-                            .padding(horizontal = 24.dp, vertical = 10.dp)
-                    ) {
-                        Text("Unlock with Biometrics", color = Color(0xFF0A0C10), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                    if (settings.appLockPin.isNotBlank()) {
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = pinAttempt,
-                            onValueChange = { v ->
-                                val digits = v.filter { it.isDigit() }.take(6)
-                                pinAttempt = digits
-                                pinError = false
-                                if (digits == settings.appLockPin) {
-                                    isAppLockedState.value = false
-                                    pinAttempt = ""
-                                } else if (digits.length >= settings.appLockPin.length) {
-                                    pinError = true
-                                }
-                            },
-                            singleLine = true,
-                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                    Text(
+                        text = when {
+                            hasSecret && isDigitsMode -> "Enter your PIN to continue"
+                            hasSecret -> "Enter your password to continue"
+                            else -> "Authenticate to continue watching"
+                        },
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 12.sp
+                    )
+                    if (hasSecret) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth(0.65f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF141720))
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
+                                .fillMaxWidth(0.75f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0E1015))
+                                .border(1.dp, if (pinError) DangerRed else Color(0xFF262A34), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (pinAttempt.isEmpty()) {
+                                Text(
+                                    text = if (isDigitsMode) "Enter digits PIN" else "Enter password",
+                                    color = Color(0xFF6B7280),
+                                    fontSize = 14.sp
+                                )
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = pinAttempt,
+                                onValueChange = { v ->
+                                    val filtered = if (isDigitsMode) v.filter { it.isDigit() }.take(8) else v.take(32)
+                                    pinAttempt = filtered
+                                    pinError = false
+                                    if (isDigitsMode && filtered == settings.appLockPin) {
+                                        isAppLockedState.value = false
+                                        pinAttempt = ""
+                                    } else if (isDigitsMode && filtered.length >= settings.appLockPin.length) {
+                                        pinError = true
+                                    }
+                                },
+                                singleLine = true,
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFFC6FF00)),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = if (isDigitsMode) KeyboardType.NumberPassword else KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { tryUnlockSecret() }),
+                                textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         if (pinError) {
-                            Text("Incorrect PIN", color = DangerRed, fontSize = 11.sp)
+                            Text(if (isDigitsMode) "Incorrect PIN" else "Incorrect password", color = DangerRed, fontSize = 11.sp)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.75f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFFC6FF00))
+                                .clickable { tryUnlockSecret() }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Unlock", color = Color(0xFF0A0C10), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showBioButton) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.75f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (hasSecret) Color(0xFF12151C) else Color(0xFFC6FF00))
+                                .border(1.dp, if (hasSecret) Color(0xFF2B313D) else Color.Transparent, RoundedCornerShape(10.dp))
+                                .clickable { triggerBiometricUnlock() }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Unlock with Biometrics",
+                                color = if (hasSecret) Color.White else Color(0xFF0A0C10),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
             }
         }
 
-        if (showDiscordRpcSettings) {
+        if (showDiscordRpcSettings && !showDiscordLoginDialog && !isAppLocked && !isRecentsCoverVisibleState.value && availableUpdate == null && !showCurrentChangelog) {
             CompositionLocalProvider(
                 LocalBlurUiEnabled provides blurUiActive,
                 LocalSheetBackdropBitmap provides sheetBackdropBitmap
@@ -3080,7 +3189,7 @@ class MainActivity : FragmentActivity() {
         }
 
         // ── No Internet Popup -> Leads straight to Offline Downloads ───────────
-        if (showSettings && !showDiscordRpcSettings) {
+        if (showSettings && !showDiscordRpcSettings && !showDiscordLoginDialog && !isAppLocked && !isRecentsCoverVisibleState.value && availableUpdate == null && !showCurrentChangelog) {
             CompositionLocalProvider(
                 LocalBlurUiEnabled provides blurUiActive,
                 LocalSheetBackdropBitmap provides sheetBackdropBitmap
@@ -3535,13 +3644,15 @@ class MainActivity : FragmentActivity() {
                         }
                         statusMessage = "Updated download options."
                     },
-                    onUpdateAppLock = { enabled, timeoutMin, hideRecents, pin, recentsMode ->
+                    onUpdateAppLock = { enabled, timeoutMin, hideRecents, pin, recentsMode, authType, biometricEnabled ->
                         val updated = sitePrefs.updateAppLock(
                             enabled = enabled,
                             timeoutMin = timeoutMin,
                             hideRecents = hideRecents,
                             pin = pin,
-                            recentsMode = recentsMode
+                            recentsMode = recentsMode,
+                            authType = authType,
+                            biometricEnabled = biometricEnabled
                         )
                         settings = updated
                         activeSettings = updated
@@ -4210,12 +4321,16 @@ class MainActivity : FragmentActivity() {
             (liveUrl.contains("/watch/") || ActiveMpvPipBridge.onTogglePlay != null)
         )
         if (!isInPictureInPictureMode && !isInPipModeState.value && !pipArmed) {
+            if (activeSettings.appLockRecentsMode == SitePrefs.RECENTS_BLACK) {
+                setRecentsPrivacyCoverVisible(true)
+            }
             webView?.onPause()
         }
     }
 
     override fun onResume() {
         super.onResume()
+        setRecentsPrivacyCoverVisible(false)
         val wv = webView
         if (wv != null) {
             wv.onResume()
@@ -4257,7 +4372,12 @@ class MainActivity : FragmentActivity() {
             val thresholdMs = activeSettings.appLockTimeoutMin * 60_000L
             if (elapsedMs >= thresholdMs) {
                 isAppLockedState.value = true
-                mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 200L)
+                val shouldPromptBio = activeSettings.appLockAuthType == SitePrefs.APPLOCK_AUTH_BIOMETRIC ||
+                    activeSettings.appLockBiometricEnabled ||
+                    activeSettings.appLockPin.isBlank()
+                if (shouldPromptBio) {
+                    mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 200L)
+                }
             }
             appBackgroundedAtMs = 0L
         }

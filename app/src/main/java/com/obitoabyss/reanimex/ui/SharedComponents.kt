@@ -88,6 +88,8 @@ import android.view.WindowManager
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.VisualTransformation
 
 /**
  * Public shared Re:anime X native Compose design-system primitives.
@@ -302,6 +304,8 @@ fun ReInput(
     onValueChange: (String) -> Unit,
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -328,7 +332,9 @@ fun ReInput(
             singleLine = true,
             textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
             cursorBrush = SolidColor(LimeAccent),
+            visualTransformation = visualTransformation,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardActions = keyboardActions,
             modifier = Modifier.fillMaxWidth()
         )
     }
