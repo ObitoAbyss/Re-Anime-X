@@ -688,6 +688,7 @@ class DiscordRpcManager(
                         put("small_image", resolvedSmallImg)
                         put("small_text", "Re:anime X")
                         val badgeUrl = cfg.button1Url.trim().takeIf { it.startsWith("https://") }
+                            ?: cfg.button2Url.trim().takeIf { it.startsWith("https://") }
                             ?: "https://github.com/ObitoAbyss/Re-Anime-X"
                         put("small_url", badgeUrl.take(256))
                     }
@@ -974,19 +975,20 @@ class DiscordRpcManager(
         fun buildPreview(cfg: DiscordRpcConfig, pb: RpcPlaybackState?): DiscordRpcPreviewData {
             val verb = if (cfg.activityType == 0) "PLAYING" else "WATCHING"
 
-            // Build custom buttons
+            // Build custom buttons (both slots support blank URL = auto-link current watch page, including after swapping)
             val buttons = mutableListOf<Pair<String, String>>()
             if (cfg.buttonsEnabled) {
+                val fallbackWatchUrl = pb?.watchUrl?.trim().orEmpty()
                 if (cfg.button1Enabled) {
                     val b1Lbl = cfg.button1Label.trim()
-                    val b1Url = cfg.button1Url.trim()
+                    val b1Url = cfg.button1Url.trim().ifBlank { fallbackWatchUrl }
                     if (b1Lbl.isNotBlank() && b1Url.startsWith("https://")) {
                         buttons.add(b1Lbl to b1Url)
                     }
                 }
                 if (cfg.button2Enabled) {
                     val b2Lbl = cfg.button2Label.trim()
-                    val b2Url = cfg.button2Url.trim().ifBlank { pb?.watchUrl?.trim().orEmpty() }
+                    val b2Url = cfg.button2Url.trim().ifBlank { fallbackWatchUrl }
                     if (b2Lbl.isNotBlank() && b2Url.startsWith("https://")) {
                         buttons.add(b2Lbl to b2Url)
                     }
@@ -998,7 +1000,7 @@ class DiscordRpcManager(
                     return DiscordRpcPreviewData(
                         headerLabel = verb,
                         topName = "Re:anime X",
-                        details = "Browsing Anime",
+                        details = "Nothing Playing",
                         state = "Idle",
                         posterUrl = "",
                         showTimestamps = false,
@@ -1006,7 +1008,7 @@ class DiscordRpcManager(
                         elapsedLabel = "",
                         totalLabel = "",
                         buttons = buttons,
-                        hiddenReason = "Hidden while browsing (enable 'Show Browsing Status' to share)"
+                        hiddenReason = "Nothing playing right now (enable 'Show Browsing Status' to share while browsing)"
                     )
                 }
                 return DiscordRpcPreviewData(

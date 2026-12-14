@@ -160,26 +160,8 @@ fun DiscordRpcSettingsSheet(
     }
 
 
-    val samplePlayback = remember(activePlayback) {
-        if (activePlayback != null && activePlayback.source != RpcSource.BROWSING) {
-            activePlayback
-        } else {
-            RpcPlaybackState(
-                source = RpcSource.ONLINE_WEBVIEW,
-                title = "Frieren: Beyond Journey's End",
-                slug = "frieren-beyond-journeys-end",
-                episode = "12",
-                lang = "sub",
-                posterUrl = "",
-                watchUrl = "https://reanime.to",
-                isPlaying = true,
-                positionSec = 524.0,
-                durationSec = 1440.0
-            )
-        }
-    }
-    val preview = remember(config, samplePlayback) {
-        DiscordRpcManager.buildPreview(config, samplePlayback)
+    val preview = remember(config, activePlayback) {
+        DiscordRpcManager.buildPreview(config, activePlayback)
     }
 
     val statusColor = when (connectionState) {
@@ -296,7 +278,7 @@ fun DiscordRpcSettingsSheet(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    val isLive = connectionState == DiscordRpcConnectionState.CONNECTED && activePlayback != null
+                    val isLive = connectionState == DiscordRpcConnectionState.CONNECTED && preview.hiddenReason == null
                     Text(
                         text = if (isLive) "LIVE" else "PREVIEW",
                         color = if (isLive) DiscordGreen else LimeAccent,
@@ -617,7 +599,7 @@ fun DiscordRpcSettingsSheet(
                                 ) {
                                     RpcToggleRow(
                                         title = "Button 1",
-                                        subtitle = "Default: Get Re:anime X repo link",
+                                        subtitle = "Leave URL blank to auto-link current watch page",
                                         checked = config.button1Enabled,
                                         onCheckedChange = { onUpdateConfig(config.copy(button1Enabled = it)) }
                                     )
@@ -629,7 +611,7 @@ fun DiscordRpcSettingsSheet(
                                         ReInput(
                                             value = btn1UrlInput,
                                             onValueChange = { btn1UrlInput = it },
-                                            placeholder = "https://github.com/ObitoAbyss/Re-Anime-X", modifier = Modifier.fillMaxWidth())
+                                            placeholder = "https://... (blank = current watch URL)", modifier = Modifier.fillMaxWidth())
                                     }
                                 }
 
@@ -706,7 +688,7 @@ fun DiscordRpcSettingsSheet(
                                         onUpdateConfig(
                                             config.copy(
                                                 button1Label = btn1LabelInput.trim().ifBlank { "Get Re:anime X" },
-                                                button1Url = btn1UrlInput.trim().ifBlank { "https://github.com/ObitoAbyss/Re-Anime-X" },
+                                                button1Url = btn1UrlInput.trim(),
                                                 button2Label = btn2LabelInput.trim().ifBlank { "Watch Episode" },
                                                 button2Url = btn2UrlInput.trim()
                                             )
