@@ -2690,6 +2690,7 @@ class MainActivity : FragmentActivity() {
             val collapsedHeightPx = with(density) { 54.dp.toPx() }.toInt().coerceAtLeast(1)
             val expandedSizePx = with(density) { 48.dp.toPx() }.toInt().coerceAtLeast(1)
             val cornerPx = with(density) { 12.dp.toPx() }
+            val edgeHidePx = kotlin.math.ceil(cornerPx).toInt()
             val borderPx = with(density) { 1.dp.toPx() }.toInt().coerceAtLeast(1)
             val blurRadiusPx = with(density) { 18.dp.toPx() }.toInt().coerceIn(24, 64)
             val touchSlop = remember { android.view.ViewConfiguration.get(this@MainActivity).scaledTouchSlop }
@@ -2717,7 +2718,7 @@ class MainActivity : FragmentActivity() {
                 var collapseRunnable: Runnable? = null
 
                 fun applyShape() {
-                    bgDrawable.cornerRadius = if (curExpanded || curDragging) cornerPx else (collapsedWidthPx / 2f)
+                    bgDrawable.cornerRadius = cornerPx
                     bgDrawable.setStroke(borderPx, if (curDragging) 0xFFA3E635.toInt() else 0x48FFFFFF)
                 }
 
@@ -2732,12 +2733,14 @@ class MainActivity : FragmentActivity() {
                     override fun onDraw(canvas: android.graphics.Canvas) {
                         super.onDraw(canvas)
                         val d = resources.displayMetrics.density
+                        val visLeft = if (!curDragging && !curDockedRight) edgeHidePx.toFloat() else 0f
+                        val visW = if (curDragging) width.toFloat() else (width - edgeHidePx).toFloat().coerceAtLeast(1f)
                         if (curExpanded || curDragging) {
                             val tint = if (curDragging) 0xFFA3E635.toInt() else 0xFFFFFFFF.toInt()
                             strokePaint.color = tint
                             fillPaint.color = tint
                             val iconSz = 18f * d
-                            val ox = (width - iconSz) / 2f
+                            val ox = visLeft + (visW - iconSz) / 2f
                             val oy = (height - iconSz) / 2f
                             val strokeW = 1.65f * d
                             strokePaint.strokeWidth = strokeW
@@ -2754,7 +2757,7 @@ class MainActivity : FragmentActivity() {
                             fillPaint.color = 0xD8FFFFFF.toInt()
                             val barW = 3f * d
                             val barH = 22f * d
-                            val left = (width - barW) / 2f
+                            val left = visLeft + (visW - barW) / 2f
                             val top = (height - barH) / 2f
                             canvas.drawRoundRect(left, top, left + barW, top + barH, barW / 2f, barW / 2f, fillPaint)
                         }
@@ -2789,10 +2792,11 @@ class MainActivity : FragmentActivity() {
                     curW = nw
                     curH = nh
                     val w = dialog.window ?: return
+                    val hide = if (curDragging) 0 else edgeHidePx
                     val lp = w.attributes
-                    lp.x = nx.toInt()
+                    lp.x = (nx - if (!curDragging && !curDockedRight) hide else 0).toInt()
                     lp.y = ny.toInt()
-                    lp.width = nw
+                    lp.width = nw + hide
                     lp.height = nh
                     runCatching { w.attributes = lp }
                 }
@@ -2847,9 +2851,9 @@ class MainActivity : FragmentActivity() {
                     }
                     val lp = win.attributes
                     lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-                    lp.width = curW
+                    lp.width = curW + edgeHidePx
                     lp.height = curH
-                    lp.x = curX.toInt()
+                    lp.x = (curX - if (!curDockedRight) edgeHidePx else 0).toInt()
                     lp.y = curY.toInt()
                     win.attributes = lp
                 }
