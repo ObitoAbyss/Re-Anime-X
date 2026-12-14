@@ -179,6 +179,7 @@ import com.obitoabyss.reanimex.ui.AsyncRemoteImage
 import com.obitoabyss.reanimex.ui.LocalBlurUiEnabled
 import com.obitoabyss.reanimex.ui.ReAnimeIconPillBar
 import com.obitoabyss.reanimex.ui.ReButton
+import com.obitoabyss.reanimex.ui.ReGlassDialog
 import com.obitoabyss.reanimex.ui.ReConfirmDialog
 import com.obitoabyss.reanimex.ui.ReDivider
 import com.obitoabyss.reanimex.ui.ReDragHandle
@@ -298,21 +299,23 @@ internal fun SettingsSavedTab(
         var pendingUninstallHelperPkg by remember { mutableStateOf<String?>(null) }
 
         if (pendingUninstallHelperPkg != null) {
-            AlertDialog(
-                onDismissRequest = { pendingUninstallHelperPkg = null },
-                containerColor = surfaceTileBg,
-                title = { Text("Remove Download Helper?", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-                text = {
-                    Text(
-                        "Uninstall the sandboxed Re:ANIME helper and switch downloads back to Built-in?",
-                        color = TextMuted,
-                        fontSize = 12.5.sp
-                    )
-                },
-                confirmButton = {
+            ReGlassDialog(onDismissRequest = { pendingUninstallHelperPkg = null }) {
+                Text("Remove Download Helper?", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Uninstall the sandboxed Re:ANIME helper and switch downloads back to Built-in?",
+                    color = TextMuted,
+                    fontSize = 12.5.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ReButton(text = "Cancel", primary = false, onClick = { pendingUninstallHelperPkg = null })
                     ReButton(
                         text = "Uninstall",
                         primary = false,
+                        destructive = true,
                         onClick = {
                             val pkg = pendingUninstallHelperPkg
                             pendingUninstallHelperPkg = null
@@ -322,11 +325,8 @@ internal fun SettingsSavedTab(
                             }
                         }
                     )
-                },
-                dismissButton = {
-                    ReButton(text = "Cancel", primary = false, onClick = { pendingUninstallHelperPkg = null })
                 }
-            )
+            }
         }
 
         Column(

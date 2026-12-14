@@ -1190,7 +1190,11 @@ class OfflineDownloadEngine(
         logger.log("DL", "Stream-Append START ($trackPrefix): $cleanKey — $startIdx/$totalSegs")
 
         // Launch bounded parallel segment fetchers with dynamic lookahead & parallel decrypt/TS-validation
-        val workerCount = minOf(configuredWorkerCount.coerceIn(2, 16), (totalSegs - startIdx).coerceAtLeast(1))
+        val usesLocalExtProxy = segments.firstOrNull { !it.isGap }?.url?.let { u ->
+            runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(u)) }.getOrDefault(false)
+        } ?: false
+        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 16
+        val workerCount = minOf(configuredWorkerCount.coerceIn(2, maxWorkersForTrack), (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
@@ -1218,7 +1222,8 @@ class OfflineDownloadEngine(
                         byteRangeStart = seg.byteRange?.start,
                         byteRangeEnd = seg.byteRange?.endInclusive,
                         isBinaryMedia = true,
-                        allowLocalTest = allowLocalTestUrls
+                        allowLocalTest = allowLocalTestUrls,
+                        callTimeoutMs = 25_000L
                     )
                     when (val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)) {
                         is MediaHttpClient.FetchResult.Success -> {
@@ -1291,6 +1296,8 @@ class OfflineDownloadEngine(
                 val fos = FileOutputStream(partFile, /* append = */ startIdx > 0)
                 BufferedOutputStream(fos, 256 * 1024).use { out ->
                     var idx = startIdx
+                    var lastWriteMs = System.currentTimeMillis()
+                    var lastStallEmitMs = 0L
                     try {
                     while (idx < totalSegs && isActive) {
                         val seg = segments[idx]
@@ -1312,6 +1319,12 @@ class OfflineDownloadEngine(
                                     cleanKey, trackPrefix, idx - 1, currentOffset, manifest.fingerprint, totalSegs, manifest.isAudioTrack, isComplete = false, originatingGen = originatingGen
                                 )
                                 break
+                            }
+                            val nowWaitMs = System.currentTimeMillis()
+                            if (nowWaitMs - lastWriteMs >= 2_000L && nowWaitMs - lastStallEmitMs >= 2_000L) {
+                                lastStallEmitMs = nowWaitMs
+                                smoothedSpeedBps.set(0L)
+                                emitCommittedProgress(cleanKey, tracker, currentOffset, 0L, force = true, originatingGen = originatingGen)
                             }
                             delay(20L)
                             continue
@@ -1344,6 +1357,7 @@ class OfflineDownloadEngine(
                                 committedDur += segDur
                                 idx++
                                 nextWriteIndex.set(idx)
+                                lastWriteMs = System.currentTimeMillis()
 
                                 if (!trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
                                     t.committedDurationSec[trackPrefix] = committedDur
@@ -1504,7 +1518,8 @@ class OfflineDownloadEngine(
                         byteRangeStart = mapSpec.byteRange?.start,
                         byteRangeEnd = mapSpec.byteRange?.endInclusive,
                         isBinaryMedia = true,
-                        allowLocalTest = allowLocalTestUrls
+                        allowLocalTest = allowLocalTestUrls,
+                        callTimeoutMs = 25_000L
                     )
                     val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
                     if (fetchRes !is MediaHttpClient.FetchResult.Success) {
@@ -1543,7 +1558,8 @@ class OfflineDownloadEngine(
                     byteRangeStart = seg.byteRange?.start,
                     byteRangeEnd = seg.byteRange?.endInclusive,
                     isBinaryMedia = true,
-                    allowLocalTest = allowLocalTestUrls
+                    allowLocalTest = allowLocalTestUrls,
+                    callTimeoutMs = 25_000L
                 )
                 val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
                 if (fetchRes !is MediaHttpClient.FetchResult.Success) {

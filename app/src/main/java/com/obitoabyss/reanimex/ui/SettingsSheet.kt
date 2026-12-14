@@ -347,48 +347,43 @@ fun SettingsSheet(
     }
 
     if (showHelperInfoDialog) {
-        AlertDialog(
-            onDismissRequest = { showHelperInfoDialog = false },
-            containerColor = dialogContainerBg,
-            titleContentColor = TextPrimary,
-            textContentColor = TextMuted,
-            title = {
+        ReGlassDialog(onDismissRequest = { showHelperInfoDialog = false }) {
+            Text(
+                "About Download Helper",
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "About Download Helper",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold
+                    "Download Helper uses the open-source Aniyomi Re:ANIME extension maintained by the Yuzono repository (github.com/yuzono/anime-extensions).",
+                    fontSize = 12.5.sp,
+                    color = TextPrimary
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Download Helper uses the open-source Aniyomi Re:ANIME extension maintained by the Yuzono repository (github.com/yuzono/anime-extensions).",
-                        fontSize = 12.5.sp,
-                        color = TextPrimary
-                    )
-                    Text(
-                        "• Not installed by default: nothing is downloaded until you tap Install.\n" +
-                            "• App Sandbox: installed privately inside Re:anime X (no separate Android app icon or system installer prompt).\n" +
-                            "• Automatic updates: checks Yuzono's index.min.json so you can update the helper independently without waiting for a new Re:anime X release.",
-                        fontSize = 12.sp,
-                        color = TextMuted
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showHelperInfoDialog = false }) {
-                    Text("Got it", color = LimeAccent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
+                Text(
+                    "• Not installed by default: nothing is downloaded until you tap Install.\n" +
+                        "• App Sandbox: installed privately inside Re:anime X (no separate Android app icon or system installer prompt).\n" +
+                        "• Automatic updates: checks Yuzono's index.min.json so you can update the helper independently without waiting for a new Re:anime X release.",
+                    fontSize = 12.sp,
+                    color = TextMuted
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextButton(onClick = {
                     showHelperInfoDialog = false
                     openUrl(SitePrefs.YUZONO_REPO_GITHUB_URL)
                 }) {
                     Text("View Yuzono Repo", color = TextPrimary)
                 }
+                TextButton(onClick = { showHelperInfoDialog = false }) {
+                    Text("Got it", color = LimeAccent, fontWeight = FontWeight.SemiBold)
+                }
             }
-        )
+        }
     }
 
     if (showClearAllConfirm) {
@@ -422,61 +417,64 @@ fun SettingsSheet(
     }
 
     pendingSwitchAccount?.let { acc ->
-        AlertDialog(
-            onDismissRequest = { pendingSwitchAccount = null },
-            containerColor = dialogContainerBg,
-            titleContentColor = TextPrimary,
-            textContentColor = TextMuted,
-            title = { Text("Switch account?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text("Switch to '${acc.displayName()}'? The current page will reload with that account's session.", fontSize = 13.sp) },
-            confirmButton = {
+        ReGlassDialog(onDismissRequest = { pendingSwitchAccount = null }) {
+            Text("Switch account?", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Switch to '${acc.displayName()}'? The current page will reload with that account's session.",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { pendingSwitchAccount = null }) { Text("Cancel", color = TextMuted) }
                 TextButton(onClick = {
                     val targetId = acc.id
                     pendingSwitchAccount = null
                     onSelectAccount(targetId)
                 }) { Text("Switch", color = LimeAccent, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingSwitchAccount = null }) { Text("Cancel", color = TextMuted) }
             }
-        )
+        }
     }
     pendingDeleteAccount?.let { acc ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteAccount = null },
-            containerColor = dialogContainerBg,
-            titleContentColor = TextPrimary,
-            textContentColor = TextMuted,
-            title = { Text("Remove account?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = { Text("Remove '${acc.displayName()}'? Its saved login session and cookies will be cleared.", fontSize = 13.sp) },
-            confirmButton = {
+        ReGlassDialog(onDismissRequest = { pendingDeleteAccount = null }) {
+            Text("Remove account?", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Remove '${acc.displayName()}'? Its saved login session and cookies will be cleared.",
+                color = TextMuted,
+                fontSize = 13.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { pendingDeleteAccount = null }) { Text("Cancel", color = TextMuted) }
                 TextButton(onClick = {
                     val targetId = acc.id
                     pendingDeleteAccount = null
                     onDeleteAccount(targetId)
                 }) { Text("Remove", color = Color(0xFFF87171), fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteAccount = null }) { Text("Cancel", color = TextMuted) }
             }
-        )
+        }
     }
     renamingAccount?.let { acc ->
-        AlertDialog(
-            onDismissRequest = { renamingAccount = null },
-            containerColor = dialogContainerBg,
-            titleContentColor = TextPrimary,
-            textContentColor = TextPrimary,
-            title = { Text("Rename account", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-            text = {
-                ReInput(
-                    value = renameAccountInput,
-                    onValueChange = { renameAccountInput = it.take(24) },
-                    placeholder = "Account name",
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
+        ReGlassDialog(onDismissRequest = { renamingAccount = null }) {
+            Text("Rename account", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            ReInput(
+                value = renameAccountInput,
+                onValueChange = { renameAccountInput = it.take(24) },
+                placeholder = "Account name",
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { renamingAccount = null }) { Text("Cancel", color = TextMuted) }
                 TextButton(onClick = {
                     val trimmed = renameAccountInput.trim()
                     val targetId = acc.id
@@ -485,11 +483,8 @@ fun SettingsSheet(
                         onRenameAccount(targetId, trimmed)
                     }
                 }) { Text("Save", color = LimeAccent, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingAccount = null }) { Text("Cancel", color = TextMuted) }
             }
-        )
+        }
     }
 
     val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)

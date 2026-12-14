@@ -97,6 +97,10 @@ class LocalHlsLoopbackProxy(
             onFallbackAttempt: ((reason: String) -> Unit)? = null,
             onFallbackFailed: ((reason: String) -> Unit)? = null
         ): MediaHttpClient.FetchResult {
+            val isLocalExtProxy = runCatching { MediaUrlValidator.isLocalExtensionProxy(URI(req.url)) }.getOrDefault(false)
+            if (isLocalExtProxy) {
+                return MediaHttpClient.fetchToFile(req, dest, maxBytes, maxRetries)
+            }
             val attemptReason: String
             if (forceProxy && proxy != null) {
                 attemptReason = "forced_debug"
@@ -142,6 +146,15 @@ class LocalHlsLoopbackProxy(
             onFallbackAttempt: ((reason: String) -> Unit)? = null,
             onFallbackFailed: ((reason: String) -> Unit)? = null
         ): Result<ByteArray> {
+            val isLocalExtProxy = runCatching { MediaUrlValidator.isLocalExtensionProxy(URI(url)) }.getOrDefault(false)
+            if (isLocalExtProxy) {
+                return MediaHttpClient.fetchExactKey16Detailed(
+                    url = url,
+                    headers = headers,
+                    allowLocalTest = allowLocalTest,
+                    maxRetries = maxRetries
+                ).toResult()
+            }
             val attemptReason: String
             if (forceProxy && proxy != null) {
                 attemptReason = "forced_debug"

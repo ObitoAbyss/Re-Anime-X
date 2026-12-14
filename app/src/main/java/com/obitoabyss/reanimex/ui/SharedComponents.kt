@@ -47,7 +47,21 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -315,6 +329,98 @@ fun ReInput(
 
 val LocalBlurUiEnabled = compositionLocalOf { false }
 
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+/**
+ * Full-window modal dialog with pixel-aligned [SheetBlurredBackdrop] frosted glass strictly
+ * inside the rounded card — guaranteed consistent blur across Xiaomi, Pixel, and Android 10–16.
+ */
+@Composable
+fun ReGlassDialog(
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val blurUiActive = LocalBlurUiEnabled.current
+    val inheritedBackdrop = LocalSheetBackdropBitmap.current
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var capturedBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(blurUiActive, inheritedBackdrop) {
+        if (blurUiActive && inheritedBackdrop == null && capturedBackdrop == null) {
+            val act = context.findHostActivity()
+            if (act != null) {
+                captureWindowBlurredBackdrop(act) { bmp ->
+                    capturedBackdrop = bmp
+                }
+            }
+        }
+    }
+
+    val effectiveBackdrop = inheritedBackdrop ?: capturedBackdrop
+    val cardShape = RoundedCornerShape(16.dp)
+    val cardTint = if (blurUiActive && effectiveBackdrop != null) Color(0x9E080A10) else Color(0xF2080A10)
+    val cardBorder = if (blurUiActive) Color(0x38FFFFFF) else Color(0x22FFFFFF)
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x66000000))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = onDismissRequest
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val winW = with(density) { maxWidth.toPx() }
+            val winH = with(density) { maxHeight.toPx() }
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .clip(cardShape)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {}
+                    )
+            ) {
+                if (blurUiActive && effectiveBackdrop != null) {
+                    SheetBlurredBackdrop(
+                        backdrop = effectiveBackdrop,
+                        windowWidthPx = winW,
+                        windowHeightPx = winH,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(cardTint)
+                        .border(1.dp, cardBorder, cardShape)
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun ReConfirmDialog(
     title: String,
@@ -326,50 +432,36 @@ fun ReConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val blurUiActive = LocalBlurUiEnabled.current
-    val cardBg = if (blurUiActive) Color(0x9E080A10) else Color(0xF2000000)
-    val cardBorder = if (blurUiActive) Color(0x33FFFFFF) else Color(0x22FFFFFF)
-
-    Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(cardBg)
-                .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    ReGlassDialog(onDismissRequest = onDismiss) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (destructive) Color(0xFFEF4444) else LimeAccent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            }
-            Text(message, color = TextMuted, fontSize = 12.5.sp, lineHeight = 18.sp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ReButton(text = cancelText, primary = false, onClick = onDismiss)
-                ReButton(
-                    text = confirmText,
-                    primary = !destructive,
-                    destructive = destructive,
-                    onClick = onConfirm
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (destructive) Color(0xFFEF4444) else LimeAccent,
+                    modifier = Modifier.size(18.dp)
                 )
             }
+            Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(message, color = TextMuted, fontSize = 12.5.sp, lineHeight = 18.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReButton(text = cancelText, primary = false, onClick = onDismiss)
+            ReButton(
+                text = confirmText,
+                primary = !destructive,
+                destructive = destructive,
+                onClick = onConfirm
+            )
         }
     }
 }

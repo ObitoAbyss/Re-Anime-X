@@ -49,7 +49,7 @@ object MediaHttpClient {
 
     const val MAX_REDIRECTS = 5
     private const val CONNECT_TIMEOUT_MS = 20_000L
-    private const val READ_TIMEOUT_MS = 45_000L
+    private const val READ_TIMEOUT_MS = 20_000L
     private const val WRITE_TIMEOUT_MS = 15_000L
     private const val MAX_RETRY_AFTER_MS = 10_000L
 
@@ -127,7 +127,8 @@ object MediaHttpClient {
         val byteRangeStart: Long? = null,
         val byteRangeEnd: Long? = null,
         val isBinaryMedia: Boolean = true,
-        val allowLocalTest: Boolean = false
+        val allowLocalTest: Boolean = false,
+        val callTimeoutMs: Long = 0L
     )
 
     sealed class FetchResult {
@@ -446,10 +447,17 @@ object MediaHttpClient {
             }
             activeHeaders.forEach { (k, v) -> rb.header(k, v) }
 
-            val client = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
+            val baseClient = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
                 sharedClient
             } else {
                 strictDnsClient
+            }
+            val client = if (req.callTimeoutMs > 0L) {
+                baseClient.newBuilder()
+                    .callTimeout(req.callTimeoutMs, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                baseClient
             }
             val call = client.newCall(rb.build())
             var redirected = false

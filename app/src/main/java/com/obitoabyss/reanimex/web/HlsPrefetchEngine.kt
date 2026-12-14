@@ -3383,6 +3383,31 @@ class HlsPrefetchEngine(
         otherKeys.forEach { cancelPrefetchJobsForEpisode(it) }
     }
 
+    /**
+     * Immediately cancels stale Engine 1 WebView prefetch jobs when the user navigates
+     * to a different watch episode or leaves /watch/ pages (never touches Engine 2 offline downloads).
+     */
+    fun onForegroundNavigationUrlChanged(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        val watchMatch = Regex("/watch/([^/?#]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        if (watchMatch == null) {
+            if (activeEpisodeJobs.isNotEmpty()) {
+                cancelOtherEpisodePrefetches("")
+            }
+            activeEpisodeKey = ""
+            return
+        }
+        val slug = runCatching { java.net.URLDecoder.decode(watchMatch.groupValues[1], "UTF-8") }
+            .getOrDefault(watchMatch.groupValues[1])
+            .trim()
+        val epMatch = Regex("[?&]ep=([^&#]+)", RegexOption.IGNORE_CASE).find(trimmed)
+        val ep = epMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val keepPrefix = if (ep.isNotEmpty()) "$slug:$ep:" else "$slug:"
+        val staleKeys = activeEpisodeJobs.keys.filter { !it.startsWith(keepPrefix, ignoreCase = true) }
+        staleKeys.forEach { cancelPrefetchJobsForEpisode(it) }
+    }
+
     private fun schedulePrefetch(
         urls: List<String>,
         headers: Map<String, String>?,
@@ -3561,38 +3586,27 @@ class HlsPrefetchEngine(
         }.getOrNull()
     }
 
-    private fun downloadToFile(urlStr: String, headers: Map<String, String>?, dest: File, maxBytes: Long): Long {
-        if (localProxyFallbackEnabled || forceLocalProxyDebug) {
-            val req = MediaHttpClient.HttpRequest(
-                url = urlStr,
-                headers = headers.orEmpty(),
-                isBinaryMedia = true,
-                allowLocalTest = offlineEngine.allowLocalTestUrls
-            )
-            val res = runCatching {
-                runBlocking {
-                    LocalHlsLoopbackProxy.fetchToFileWithOptionalFallback(
-                        req = req,
-                        dest = dest,
-                        maxBytes = maxBytes,
-                        maxRetries = 2,
-                        proxyEnabled = true,
-                        proxy = localProxyFallback,
-                        forceProxy = forceLocalProxyDebug,
-                        onFallbackAttempt = { reason -> logger.log("HLS", "Loopback proxy fallback attempted ($reason) for ${urlStr.take(75)}") },
-                        onFallbackUsed = { logger.log("HLS", "Loopback proxy fallback recovered downloadToFile for ${urlStr.take(75)}") },
-                        onFallbackFailed = { err -> logger.log("HLS", "Loopback proxy fallback failed ($err) for ${urlStr.take(75)}", isError = true) }
-                    )
-                }
-            }.getOrNull()
-            return if (res is MediaHttpClient.FetchResult.Success) res.bytesWritten else -1L
-        }
-        for (attempt in 0..1) {
-            val res = downloadToFileOnce(urlStr, headers, dest, maxBytes)
-            if (res > 0L) return res
-            if (attempt == 0) runCatching { Thread.sleep(500L) }
-        }
-        return -1L
+    private suspend fun downloadToFile(urlStr: String, headers: Map<String, String>?, dest: File, maxBytes: Long): Long {
+        val req = MediaHttpClient.HttpRequest(
+            url = urlStr,
+            headers = headers.orEmpty(),
+            isBinaryMedia = true,
+            allowLocalTest = offlineEngine.allowLocalTestUrls,
+            callTimeoutMs = 20_000L
+        )
+        val res = LocalHlsLoopbackProxy.fetchToFileWithOptionalFallback(
+            req = req,
+            dest = dest,
+            maxBytes = maxBytes,
+            maxRetries = 1,
+            proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
+            proxy = localProxyFallback,
+            forceProxy = forceLocalProxyDebug,
+            onFallbackAttempt = { reason -> logger.log("HLS", "Loopback proxy fallback attempted ($reason) for ${urlStr.take(75)}") },
+            onFallbackUsed = { logger.log("HLS", "Loopback proxy fallback recovered downloadToFile for ${urlStr.take(75)}") },
+            onFallbackFailed = { err -> logger.log("HLS", "Loopback proxy fallback failed ($err) for ${urlStr.take(75)}", isError = true) }
+        )
+        return if (res is MediaHttpClient.FetchResult.Success) res.bytesWritten else -1L
     }
 
     private fun downloadToFileOnce(urlStr: String, headers: Map<String, String>?, dest: File, maxBytes: Long): Long {

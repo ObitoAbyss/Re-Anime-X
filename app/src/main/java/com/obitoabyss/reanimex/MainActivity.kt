@@ -47,6 +47,8 @@ import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.captureViewRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.captureWindowBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReConfirmDialog
+import com.obitoabyss.reanimex.ui.ReGlassDialog
+import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReDivider
 import com.obitoabyss.reanimex.ui.ActiveMpvPipBridge
 import com.obitoabyss.reanimex.ui.ReAnimeMpvPlayerBox
@@ -1231,6 +1233,7 @@ class MainActivity : FragmentActivity() {
                 if (webView === wv) {
                     if (lastVisitedUrl != null && lastVisitedUrl != u) {
                         onClearInlineOfflineCallback?.invoke()
+                        hlsPrefetchEngine.onForegroundNavigationUrlChanged(u)
                     }
                     lastVisitedUrl = u
                     activeUrlState.value = u
@@ -2279,86 +2282,80 @@ class MainActivity : FragmentActivity() {
                 "player" to "Player Iframe",
                 "applogs" to "App Logs"
             )
-            AlertDialog(
-                onDismissRequest = { showDevToolsDialog = false },
-                containerColor = Color(0xEC0A0A0A),
-                titleContentColor = TextPrimary,
-                textContentColor = TextPrimary,
-                title = {
+            ReGlassDialog(onDismissRequest = { showDevToolsDialog = false }) {
+                Text(
+                    text = "DevTools Snapshot Exporter",
+                    fontWeight = FontWeight.Black,
+                    fontSize = 16.sp,
+                    color = CyanAccent
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "DevTools Snapshot Exporter",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 16.sp,
-                        color = CyanAccent
+                        text = "Select categories to copy (tap REC pill to start/stop recording, long-press for instant export):",
+                        color = TextMuted,
+                        fontSize = 11.5.sp
                     )
-                },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Select categories to copy (tap REC pill to start/stop recording, long-press for instant export):",
-                            color = TextMuted,
-                            fontSize = 11.5.sp
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            listOf(
-                                "ALL" to allCats.map { it.first }.toSet(),
-                                "CSS ONLY" to setOf("css"),
-                                "API ONLY" to setOf("network"),
-                                "DOM+CSS" to setOf("dom", "css")
-                            ).forEach { (lbl, preset) ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(
+                            "ALL" to allCats.map { it.first }.toSet(),
+                            "CSS ONLY" to setOf("css"),
+                            "API ONLY" to setOf("network"),
+                            "DOM+CSS" to setOf("dom", "css")
+                        ).forEach { (lbl, preset) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ObsidianCard)
+                                    .border(1.dp, ObsidianBorder, RoundedCornerShape(6.dp))
+                                    .clickable { devToolsSelectedCats = preset }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(lbl, color = LimeAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            }
+                        }
+                    }
+                    allCats.chunked(2).forEach { rowItems ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rowItems.forEach { (key, label) ->
+                                val selected = devToolsSelectedCats.contains(key)
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(ObsidianCard)
-                                        .border(1.dp, ObsidianBorder, RoundedCornerShape(6.dp))
-                                        .clickable { devToolsSelectedCats = preset }
-                                        .padding(vertical = 6.dp),
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) LimeAccent.copy(alpha = 0.18f) else ObsidianBg)
+                                        .border(
+                                            1.dp,
+                                            if (selected) LimeAccent else ObsidianBorder,
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable {
+                                            devToolsSelectedCats = if (selected) devToolsSelectedCats - key else devToolsSelectedCats + key
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, color = LimeAccent, fontSize = 9.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                                }
-                            }
-                        }
-                        allCats.chunked(2).forEach { rowItems ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                rowItems.forEach { (key, label) ->
-                                    val selected = devToolsSelectedCats.contains(key)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(if (selected) LimeAccent.copy(alpha = 0.18f) else ObsidianBg)
-                                            .border(
-                                                1.dp,
-                                                if (selected) LimeAccent else ObsidianBorder,
-                                                RoundedCornerShape(7.dp)
-                                            )
-                                            .clickable {
-                                                devToolsSelectedCats = if (selected) devToolsSelectedCats - key else devToolsSelectedCats + key
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (selected) LimeAccent else TextMuted,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
+                                    Text(
+                                        text = label,
+                                        color = if (selected) LimeAccent else TextMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
                                 }
                             }
                         }
                     }
-                },
-                dismissButton = {
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     TextButton(onClick = { showDevToolsDialog = false }) {
                         Text("Close", color = TextMuted)
                     }
-                },
-                confirmButton = {
                     Button(
                         enabled = devToolsSelectedCats.isNotEmpty(),
                         onClick = {
@@ -2381,7 +2378,7 @@ class MainActivity : FragmentActivity() {
                         Text("COPY SELECTED", fontWeight = FontWeight.Black, fontSize = 11.5.sp)
                     }
                 }
-            )
+            }
         }
 
 
@@ -2640,8 +2637,8 @@ class MainActivity : FragmentActivity() {
             ) {
                 val density = LocalDensity.current
         if (containerWidthPx > 0f && containerHeightPx > 0f) {
-            val tabWidthDp = 36.dp
-            val tabHeightDp = 46.dp
+            val tabWidthDp = 26.dp
+            val tabHeightDp = 54.dp
             val tabWidthPx = with(density) { tabWidthDp.toPx() }
             val tabHeightPx = with(density) { tabHeightDp.toPx() }
             val minY = with(density) { 48.dp.toPx() }
@@ -2662,7 +2659,6 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(containerWidthPx, containerHeightPx, settings.fabDockedRight, fixedYRatio) {
                 if (!isDragging) {
                     isDockedRight = settings.fabDockedRight
-                    animX.snapTo(if (settings.fabDockedRight) rightEdgeX else 0f)
                     animY.snapTo((containerHeightPx * fixedYRatio).coerceIn(minY, maxY))
                 }
             }
@@ -2689,281 +2685,192 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Android 12+ SurfaceFlinger hardware window blur (60-120 FPS live blur, zero PixelCopy/CPU polling)
-            val useSurfaceFlingerBlurPill = blurUiActive &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
+            // Slim collapsible edge-line handle (10dp -> 48dp frosted Settings button on tap, 3s auto-collapse)
+            var isPillExpanded by remember { mutableStateOf(false) }
+            var pillBlurBackdrop by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
 
-            if (useSurfaceFlingerBlurPill) {
-                val cornerPx = with(density) { 12.dp.toPx() }
-                val borderPx = with(density) { 1.dp.toPx() }.toInt().coerceAtLeast(1)
-                val blurRadiusPx = with(density) { 18.dp.toPx() }.toInt().coerceIn(24, 64)
-                val touchSlop = remember { android.view.ViewConfiguration.get(this@MainActivity).scaledTouchSlop }
+            LaunchedEffect(isPillExpanded, isDragging, showSettings) {
+                if (isPillExpanded && !isDragging && !showSettings) {
+                    kotlinx.coroutines.delay(3_000L)
+                    isPillExpanded = false
+                    pillBlurBackdrop = null
+                }
+            }
 
-                DisposableEffect(containerWidthPx, containerHeightPx, settings.fabDockedRight, fixedYRatio) {
-                    val dialog = android.app.Dialog(this@MainActivity)
-                    dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-                    dialog.setCancelable(false)
+            val expandedVisualWidthDp = 48.dp
+            val collapsedVisualWidthDp = 11.dp
+            val expandedVisualHeightDp = 48.dp
+            val collapsedVisualHeightDp = 54.dp
 
-                    val bgDrawable = android.graphics.drawable.GradientDrawable().apply {
-                        shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                        setColor(0x520C1017)
-                        setStroke(borderPx, 0x42FFFFFF)
+            val visualWidthDp by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (isPillExpanded || isDragging) expandedVisualWidthDp else collapsedVisualWidthDp,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                label = "pillWidth"
+            )
+            val visualHeightDp by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (isPillExpanded || isDragging) expandedVisualHeightDp else collapsedVisualHeightDp,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                label = "pillHeight"
+            )
+
+            val tabShape = when {
+                isDragging -> RoundedCornerShape(14.dp)
+                isDockedRight -> RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+                else -> RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 12.dp, bottomEnd = 12.dp)
+            }
+
+            val hitWidthDp = if (isPillExpanded || isDragging) expandedVisualWidthDp else 26.dp
+            val hitWidthPx = with(density) { hitWidthDp.toPx() }
+            val currentRightEdgeX = (containerWidthPx - hitWidthPx).coerceAtLeast(0f)
+
+            LaunchedEffect(currentRightEdgeX, isDockedRight, isDragging) {
+                if (!isDragging) {
+                    animX.snapTo(if (isDockedRight) currentRightEdgeX else 0f)
+                }
+            }
+
+            Box(
+                contentAlignment = if (isDragging) Alignment.Center else if (isDockedRight) Alignment.CenterEnd else Alignment.CenterStart,
+                modifier = Modifier
+                    .size(width = hitWidthDp, height = collapsedVisualHeightDp)
+                    .graphicsLayer {
+                        translationX = animX.value
+                        translationY = animY.value
+                        scaleX = if (isDragging) 1.06f else 1f
+                        scaleY = if (isDragging) 1.06f else 1f
+                        alpha = if (isFullscreenVideo && !isDragging && !isPillExpanded) 0.36f else 1f
                     }
-
-                    fun applyShape(draggingNow: Boolean, dockedRightNow: Boolean) {
-                        bgDrawable.cornerRadii = when {
-                            draggingNow -> floatArrayOf(cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx, cornerPx)
-                            dockedRightNow -> floatArrayOf(cornerPx, cornerPx, 0f, 0f, 0f, 0f, cornerPx, cornerPx)
-                            else -> floatArrayOf(0f, 0f, cornerPx, cornerPx, cornerPx, cornerPx, 0f, 0f)
-                        }
-                        bgDrawable.setStroke(borderPx, if (draggingNow) 0xFFA3E635.toInt() else 0x42FFFFFF)
-                    }
-
-                    var curDockedRight = settings.fabDockedRight
-                    var curX = if (curDockedRight) rightEdgeX else 0f
-                    var curY = (containerHeightPx * fixedYRatio).coerceIn(minY, maxY)
-                    var curDragging = false
-                    var snapAnimator: android.animation.ValueAnimator? = null
-                    applyShape(false, curDockedRight)
-
-                    val tuneIconView = object : View(this@MainActivity) {
-                        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            style = android.graphics.Paint.Style.STROKE
-                            strokeCap = android.graphics.Paint.Cap.ROUND
-                        }
-                        private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            style = android.graphics.Paint.Style.FILL
-                        }
-                        override fun onDraw(canvas: android.graphics.Canvas) {
-                            super.onDraw(canvas)
-                            val tint = if (curDragging) 0xFFA3E635.toInt() else 0xFFFFFFFF.toInt()
-                            paint.color = tint
-                            fillPaint.color = tint
-                            val iconSz = 18f * resources.displayMetrics.density
-                            val ox = (width - iconSz) / 2f
-                            val oy = (height - iconSz) / 2f
-                            val strokeW = 1.6f * resources.displayMetrics.density
-                            paint.strokeWidth = strokeW
-                            val knobR = 2.1f * resources.displayMetrics.density
-                            val rows = floatArrayOf(0.22f, 0.50f, 0.78f)
-                            val knobs = floatArrayOf(0.32f, 0.68f, 0.42f)
-                            for (i in 0..2) {
-                                val ry = oy + iconSz * rows[i]
-                                val kx = ox + iconSz * knobs[i]
-                                canvas.drawLine(ox + strokeW, ry, ox + iconSz - strokeW, ry, paint)
-                                canvas.drawCircle(kx, ry, knobR, fillPaint)
-                            }
-                        }
-                    }
-
-                    val rootView = FrameLayout(this@MainActivity).apply {
-                        contentDescription = "Re:anime X Settings"
-                        addView(
-                            tuneIconView,
-                            FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT
-                            )
-                        )
-                    }
-
-                    dialog.setContentView(rootView)
-                    val win = dialog.window
-                    if (win != null) {
-                        win.setBackgroundDrawable(bgDrawable)
-                        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                        win.addFlags(
-                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                        )
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            runCatching { win.setBackgroundBlurRadius(blurRadiusPx) }
-                        }
-                        val lp = win.attributes
-                        lp.gravity = android.view.Gravity.TOP or android.view.Gravity.START
-                        lp.width = tabWidthPx.toInt()
-                        lp.height = tabHeightPx.toInt()
-                        lp.x = curX.toInt()
-                        lp.y = curY.toInt()
-                        win.attributes = lp
-                    }
-
-                    fun updateWindowPos(nx: Float, ny: Float) {
-                        curX = nx
-                        curY = ny
-                        val w = dialog.window ?: return
-                        val lp = w.attributes
-                        lp.x = nx.toInt()
-                        lp.y = ny.toInt()
-                        runCatching { w.attributes = lp }
-                    }
-
-                    var downRawX = 0f
-                    var downRawY = 0f
-                    var startWinX = 0f
-                    var startWinY = 0f
-                    rootView.setOnTouchListener { _, ev ->
-                        when (ev.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                snapAnimator?.cancel()
-                                downRawX = ev.rawX
-                                downRawY = ev.rawY
-                                startWinX = curX
-                                startWinY = curY
-                                curDragging = false
-                                true
-                            }
-                            MotionEvent.ACTION_MOVE -> {
-                                val dx = ev.rawX - downRawX
-                                val dy = ev.rawY - downRawY
-                                if (!curDragging && (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)) {
-                                    curDragging = true
-                                    applyShape(true, curDockedRight)
-                                    tuneIconView.invalidate()
-                                }
-                                if (curDragging) {
-                                    val nx = (startWinX + dx).coerceIn(0f, rightEdgeX)
-                                    val ny = (startWinY + dy).coerceIn(minY, maxY)
-                                    updateWindowPos(nx, ny)
-                                }
-                                true
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                if (!curDragging && ev.actionMasked == MotionEvent.ACTION_UP) {
-                                    openSettingsAction()
-                                } else {
-                                    curDragging = false
-                                    val centerX = curX + (tabWidthPx / 2f)
-                                    val snapRight = centerX >= (containerWidthPx / 2f)
-                                    curDockedRight = snapRight
-                                    applyShape(false, snapRight)
-                                    tuneIconView.invalidate()
-                                    val targetX = if (snapRight) rightEdgeX else 0f
-                                    val targetY = curY.coerceIn(minY, maxY)
-                                    val yRatio = (targetY / containerHeightPx).coerceIn(0.08f, 0.82f)
-                                    settings = sitePrefs.saveFabPosition(snapRight, yRatio)
-                                    val fromX = curX
-                                    snapAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                                        duration = 240L
-                                        interpolator = android.view.animation.DecelerateInterpolator()
-                                        addUpdateListener { va ->
-                                            val f = va.animatedValue as Float
-                                            updateWindowPos(fromX + (targetX - fromX) * f, targetY)
+                    .pointerInput(isPillExpanded, isDockedRight, blurUiActive) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!isPillExpanded) {
+                                    if (blurUiActive) {
+                                        val expW = with(density) { expandedVisualWidthDp.toPx() }.toInt()
+                                        val expH = with(density) { expandedVisualHeightDp.toPx() }.toInt()
+                                        val leftPx = if (isDockedRight) (containerWidthPx - expW).toInt() else 0
+                                        val topPx = animY.value.toInt()
+                                        captureRegionBlurredBackdrop(
+                                            activity = this@MainActivity,
+                                            srcRect = android.graphics.Rect(leftPx, topPx, leftPx + expW, topPx + expH),
+                                            downscale = 0.45f,
+                                            blurRadius = 11
+                                        ) { bmp ->
+                                            pillBlurBackdrop = bmp
+                                            isPillExpanded = true
                                         }
-                                        start()
+                                    } else {
+                                        isPillExpanded = true
+                                    }
+                                } else {
+                                    isPillExpanded = false
+                                    pillBlurBackdrop = null
+                                    openSettingsAction()
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(containerWidthPx, minY, maxY) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                pillBlurBackdrop = null
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                val centerX = animX.value + (with(density) { expandedVisualWidthDp.toPx() } / 2f)
+                                val snapRight = centerX >= (containerWidthPx / 2f)
+                                isDockedRight = snapRight
+                                val targetHitPx = with(density) { (if (isPillExpanded) expandedVisualWidthDp else 26.dp).toPx() }
+                                val targetX = if (snapRight) (containerWidthPx - targetHitPx).coerceAtLeast(0f) else 0f
+                                val targetY = animY.value.coerceIn(minY, maxY)
+                                val yRatio = (targetY / containerHeightPx).coerceIn(0.08f, 0.82f)
+                                settings = sitePrefs.saveFabPosition(snapRight, yRatio)
+                                scope.launch {
+                                    launch {
+                                        animX.animateTo(
+                                            targetValue = targetX,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
+                                    }
+                                    launch {
+                                        animY.animateTo(
+                                            targetValue = targetY,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
                                     }
                                 }
-                                true
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                val targetHitPx = with(density) { (if (isPillExpanded) expandedVisualWidthDp else 26.dp).toPx() }
+                                val targetX = if (isDockedRight) (containerWidthPx - targetHitPx).coerceAtLeast(0f) else 0f
+                                scope.launch {
+                                    animX.animateTo(targetX, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val maxDragX = (containerWidthPx - with(density) { expandedVisualWidthDp.toPx() }).coerceAtLeast(0f)
+                                val nextX = (animX.targetValue + dragAmount.x).coerceIn(0f, maxDragX)
+                                val nextY = (animY.targetValue + dragAmount.y).coerceIn(minY, maxY)
+                                scope.launch {
+                                    animX.snapTo(nextX)
+                                    animY.snapTo(nextY)
+                                }
                             }
-                            else -> false
-                        }
+                        )
                     }
-
-                    runCatching { dialog.show() }
-                    onDispose {
-                        runCatching { snapAnimator?.cancel() }
-                        runCatching { if (dialog.isShowing) dialog.dismiss() }
-                    }
-                }
-            } else {
-                val tabShape = if (isDragging) {
-                    RoundedCornerShape(12.dp)
-                } else if (isDockedRight) {
-                    RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp, topEnd = 0.dp, bottomEnd = 0.dp)
-                } else {
-                    RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 12.dp, bottomEnd = 12.dp)
-                }
-
+            ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(width = tabWidthDp, height = tabHeightDp)
-                        .graphicsLayer {
-                            translationX = animX.value
-                            translationY = animY.value
-                            scaleX = if (isDragging) 1.06f else 1f
-                            scaleY = if (isDragging) 1.06f else 1f
-                            alpha = if (isFullscreenVideo && !isDragging) 0.42f else 0.98f
-                        }
+                        .size(width = visualWidthDp, height = visualHeightDp)
                         .clip(tabShape)
-                        .background(if (blurUiActive) Color(0x8C0C1017) else Color(0xF2000000))
-                        .border(BorderStroke(1.dp, if (isDragging) LimeAccent else Color(0x42FFFFFF)), tabShape)
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { openSettingsAction() })
-                        }
-                        .pointerInput(rightEdgeX, minY, maxY) {
-                            detectDragGestures(
-                                onDragStart = { isDragging = true },
-                                onDragEnd = {
-                                    isDragging = false
-                                    val centerX = animX.value + (tabWidthPx / 2f)
-                                    val snapRight = centerX >= (containerWidthPx / 2f)
-                                    isDockedRight = snapRight
-                                    val targetX = if (snapRight) rightEdgeX else 0f
-                                    val targetY = animY.value.coerceIn(minY, maxY)
-                                    val yRatio = (targetY / containerHeightPx).coerceIn(0.08f, 0.82f)
-                                    settings = sitePrefs.saveFabPosition(snapRight, yRatio)
-                                    scope.launch {
-                                        launch {
-                                            animX.animateTo(
-                                                targetValue = targetX,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioLowBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow
-                                                )
-                                            )
-                                        }
-                                        launch {
-                                            animY.animateTo(
-                                                targetValue = targetY,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMedium
-                                                )
-                                            )
-                                        }
-                                    }
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    val targetX = if (isDockedRight) rightEdgeX else 0f
-                                    scope.launch {
-                                        animX.animateTo(targetX, spring(stiffness = Spring.StiffnessMediumLow))
-                                    }
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val nextX = (animX.targetValue + dragAmount.x).coerceIn(0f, rightEdgeX)
-                                    val nextY = (animY.targetValue + dragAmount.y).coerceIn(minY, maxY)
-                                    scope.launch {
-                                        animX.snapTo(nextX)
-                                        animY.snapTo(nextY)
-                                    }
-                                }
-                            )
-                        }
+                        .background(
+                            if (blurUiActive) {
+                                if (isPillExpanded && pillBlurBackdrop != null) Color(0x6E0C1017) else Color(0xA60C1017)
+                            } else {
+                                Color(0xF0000000)
+                            }
+                        )
+                        .border(
+                            BorderStroke(1.dp, if (isDragging) LimeAccent else Color(0x48FFFFFF)),
+                            tabShape
+                        )
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    val bmp = pillBlurBackdrop
+                    if (blurUiActive && isPillExpanded && !isDragging && bmp != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        if (blurUiActive) {
-                                            listOf(Color(0x5A0A0E16), Color(0x480A0E16))
-                                        } else {
-                                            listOf(Color(0x24FFFFFF), Color(0x06FFFFFF))
-                                        }
-                                    )
-                                )
+                                .background(Color(0x6E0C1017))
                         )
+                    }
+                    if (isPillExpanded || isDragging) {
                         Icon(
                             imageVector = Icons.Outlined.Tune,
                             contentDescription = "Re:anime X Settings",
                             tint = if (isDragging) LimeAccent else Color.White,
                             modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 3.dp, height = 22.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xCCFFFFFF))
                         )
                     }
                 }
