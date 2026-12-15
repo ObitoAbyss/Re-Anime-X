@@ -31,7 +31,7 @@ jobs:
         run: |
           set -o pipefail
           set +e
-          gradle compileDebugKotlin testDebugUnitTest --continue --stacktrace 2>&1 | tee build.log
+          gradle compileStableDebugKotlin compileNightlyDebugKotlin testStableDebugUnitTest --continue --stacktrace 2>&1 | tee build.log
           GRADLE_EXIT=${PIPESTATUS[0]}
           set -e
           if [ "$GRADLE_EXIT" -ne 0 ]; then

@@ -104,8 +104,9 @@ class AdBlocker(context: Context) {
         )
 
         private val ALWAYS_ALLOWED_SUFFIXES = setOf(
-            "reanime.to",
             "reanime.cz",
+            "reanime.to",
+            "reanime.wtf",
             "cloudflare.com",
             "anilist.co",
             "flixcloud.cc",

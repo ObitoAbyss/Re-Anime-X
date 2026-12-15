@@ -528,8 +528,9 @@ class ReAnimeWebController(
                     add("https://$host")
                     add("https://www.$host")
                 }
-                add("https://reanime.to")
                 add("https://reanime.cz")
+                add("https://reanime.to")
+                add("https://reanime.wtf")
             }
 
             if (rawPlayerJs.isNotBlank()) {
@@ -1560,10 +1561,12 @@ class ReAnimeWebController(
         return host == OFFLINE_LOCAL_HOST ||
             host == active ||
             host.endsWith(".$active") ||
+            host == "reanime.cz" ||
+            host.endsWith(".reanime.cz") ||
             host == "reanime.to" ||
             host.endsWith(".reanime.to") ||
-            host == "reanime.cz" ||
-            host.endsWith(".reanime.cz")
+            host == "reanime.wtf" ||
+            host.endsWith(".reanime.wtf")
     }
 
     companion object {

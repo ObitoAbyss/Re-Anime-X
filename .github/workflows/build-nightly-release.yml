@@ -1,0 +1,373 @@
+name: "Build & Release Nightly"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview next Nightly version only (skip build & release — finishes in ~5s)"
+        required: true
+        default: false
+        type: boolean
+      build_type:
+        description: "Build variant (release = signed + R8 minified; debug = fast test build)"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+      publish_release:
+        description: "Publish to ObitoAbyss/Re-Anime-X-Nightly Releases (false = workflow artifact only)"
+        required: true
+        default: true
+        type: boolean
+      bump:
+        description: "Nightly bump (nightly = next -nightly.N; minor/patch/major = bump core & start -nightly.1)"
+        required: true
+        default: "nightly"
+        type: choice
+        options:
+          - nightly
+          - patch
+          - minor
+          - major
+          - none
+          - update_existing_tag
+      target_version:
+        description: "Optional exact version (e.g. 1.1.0-nightly.1)"
+        required: false
+        default: ""
+        type: string
+      changelog_source:
+        description: "Release notes source"
+        required: true
+        default: "release_notes_file"
+        type: choice
+        options:
+          - release_notes_file
+          - both
+          - git_commits
+      extra_note:
+        description: "Optional highlight note shown at top of the Nightly Release"
+        required: false
+        default: ""
+        type: string
+      abi_mode:
+        description: "APK architectures (all = arm64+v7a+universal; arm64_only = faster personal test build)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - arm64_only
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-nightly:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git author & sync tags/branches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --tags --force
+          git fetch origin main beta 2>/dev/null || true
+
+      - name: Resolve Nightly version & print bump preview
+        id: ver
+        env:
+          BUMP: ${{ inputs.bump }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NIGHTLY_REPO: "ObitoAbyss/Re-Anime-X-Nightly"
+          NIGHTLY_TOKEN: ${{ secrets.NIGHTLY_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          read_code_from_ref() {
+            git show "$1:version.properties" 2>/dev/null | grep '^VERSION_CODE=' | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true
+          }
+          LOCAL_CODE=$(grep '^VERSION_CODE=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
+          MAIN_CODE=$(read_code_from_ref "origin/main")
+          BETA_CODE=$(read_code_from_ref "origin/beta")
+          CUR_CODE=0
+          for c in "${LOCAL_CODE:-0}" "${MAIN_CODE:-0}" "${BETA_CODE:-0}"; do
+            if [ -n "$c" ] && [ "$c" -gt "$CUR_CODE" ]; then CUR_CODE="$c"; fi
+          done
+
+          CUR_NAME=$(grep '^VERSION_NAME=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9A-Za-z.-' || true)
+          CUR_NAME=${CUR_NAME:-1.0.0}
+          CUR_CORE="${CUR_NAME%%-*}"
+
+          HIGHEST_STABLE_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v '-' | head -n 1 || true)
+          HIGHEST_STABLE_VER="${HIGHEST_STABLE_TAG#v}"
+
+          # Fetch existing tags from ObitoAbyss/Re-Anime-X-Nightly
+          if [ -n "$NIGHTLY_TOKEN" ]; then
+            NIGHTLY_URL="https://x-access-token:${NIGHTLY_TOKEN}@github.com/${NIGHTLY_REPO}.git"
+          else
+            NIGHTLY_URL="https://github.com/${NIGHTLY_REPO}.git"
+          fi
+          NIGHTLY_TAGS=$(git ls-remote --tags "$NIGHTLY_URL" 2>/dev/null | awk '{print $2}' | sed 's|refs/tags/||; s|\^{}||' | sort -u || true)
+          HIGHEST_NIGHTLY_TAG=$(printf '%s\n' "$NIGHTLY_TAGS" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+          tag_exists_nightly() {
+            printf '%s\n' "$NIGHTLY_TAGS" | grep -qx "$1"
+          }
+
+          BASE_CORE=$(if [ -n "$HIGHEST_STABLE_VER" ]; then printf '%s\n%s\n' "$CUR_CORE" "$HIGHEST_STABLE_VER" | sort -V | tail -n 1; else echo "$CUR_CORE"; fi)
+          IFS='.' read -r B_MAJ B_MIN B_PAT <<< "$BASE_CORE"
+          B_MAJ=${B_MAJ:-1}; B_MIN=${B_MIN:-0}; B_PAT=${B_PAT:-0}
+
+          next_nightly_for_core() {
+            local core="$1"
+            local n=1
+            while tag_exists_nightly "v${core}-nightly.${n}"; do
+              n=$((n + 1))
+            done
+            echo "${core}-nightly.${n}"
+          }
+
+          # Determine default nightly core: if a nightly already exists for a higher core than stable, continue it; else bump minor
+          ACTIVE_NIGHTLY_CORE=""
+          if [ -n "$HIGHEST_NIGHTLY_TAG" ]; then
+            ACTIVE_NIGHTLY_CORE="${HIGHEST_NIGHTLY_TAG#v}"
+            ACTIVE_NIGHTLY_CORE="${ACTIVE_NIGHTLY_CORE%%-*}"
+          fi
+          if [ -n "$ACTIVE_NIGHTLY_CORE" ] && [ "$(printf '%s\n%s\n' "$BASE_CORE" "$ACTIVE_NIGHTLY_CORE" | sort -V | tail -n 1)" = "$ACTIVE_NIGHTLY_CORE" ] && [ "$ACTIVE_NIGHTLY_CORE" != "$HIGHEST_STABLE_VER" ]; then
+            DEFAULT_NIGHTLY_CORE="$ACTIVE_NIGHTLY_CORE"
+          else
+            DEFAULT_NIGHTLY_CORE="${B_MAJ}.$((B_MIN + 1)).0"
+          fi
+
+          PREVIEW_NIGHTLY=$(next_nightly_for_core "$DEFAULT_NIGHTLY_CORE")
+          PREVIEW_PATCH=$(next_nightly_for_core "${B_MAJ}.${B_MIN}.$((B_PAT + 1))")
+          PREVIEW_MINOR=$(next_nightly_for_core "${B_MAJ}.$((B_MIN + 1)).0")
+          PREVIEW_MAJOR=$(next_nightly_for_core "$((B_MAJ + 1)).0.0")
+
+          CLEAN_TARGET=$(printf '%s' "$TARGET_VERSION" | tr -d ' \r\n' | sed 's/^v//')
+          NEW_CODE=$((CUR_CODE + 1))
+
+          if [ "$BUMP" = "none" ]; then
+            NEW_NAME="${CLEAN_TARGET:-${HIGHEST_NIGHTLY_TAG#v}}"
+            NEW_NAME="${NEW_NAME:-$PREVIEW_NIGHTLY}"
+            NEW_CODE=$(if [ "$CUR_CODE" -gt 0 ]; then echo "$CUR_CODE"; else echo 1; fi)
+          elif [ "$BUMP" = "update_existing_tag" ]; then
+            NEW_NAME="${CLEAN_TARGET:-${HIGHEST_NIGHTLY_TAG#v}}"
+            NEW_NAME="${NEW_NAME:-$PREVIEW_NIGHTLY}"
+          elif [ -n "$CLEAN_TARGET" ]; then
+            NEW_NAME="$CLEAN_TARGET"
+          else
+            if [ "$BUMP" = "major" ]; then
+              NEW_NAME="$PREVIEW_MAJOR"
+            elif [ "$BUMP" = "minor" ]; then
+              NEW_NAME="$PREVIEW_MINOR"
+            elif [ "$BUMP" = "patch" ]; then
+              NEW_NAME="$PREVIEW_PATCH"
+            else
+              NEW_NAME="$PREVIEW_NIGHTLY"
+            fi
+          fi
+
+          {
+            echo "## Re:anime X Nightly — Version Preview"
+            echo ""
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "> **Dry Run Mode:** No APK was built and no release was published."
+              echo ""
+            fi
+            echo "| Setting | Value |"
+            echo "| :--- | :--- |"
+            echo "| Target Nightly repo | \`${NIGHTLY_REPO}\` |"
+            echo "| Latest Stable tag | \`${HIGHEST_STABLE_TAG:-none}\` |"
+            echo "| Latest Nightly tag | \`${HIGHEST_NIGHTLY_TAG:-none}\` |"
+            echo "| Selected bump (\`${BUMP}\`) | **\`v${NEW_NAME}\`** (Code \`${NEW_CODE}\`) |"
+            echo "| If you choose \`nightly\` now | \`v${PREVIEW_NIGHTLY}\` |"
+            echo "| If you choose \`patch\` now | \`v${PREVIEW_PATCH}\` |"
+            echo "| If you choose \`minor\` now | \`v${PREVIEW_MINOR}\` |"
+            echo "| If you choose \`major\` now | \`v${PREVIEW_MAJOR}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DRY_RUN" != "true" ]; then
+            printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.properties
+          fi
+
+          echo "version_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${NEW_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEW_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify NIGHTLY_REPO_TOKEN before build
+        if: inputs.dry_run == false && inputs.publish_release == true
+        env:
+          NIGHTLY_TOKEN: ${{ secrets.NIGHTLY_REPO_TOKEN }}
+        run: |
+          if [ -z "$NIGHTLY_TOKEN" ]; then
+            echo "::error::Secret NIGHTLY_REPO_TOKEN is missing in ObitoAbyss/Re-Anime-X. Add a Fine-Grained PAT with Contents: Read & Write on ObitoAbyss/Re-Anime-X-Nightly."
+            exit 1
+          fi
+
+      - name: Decode permanent signing keystore
+        if: inputs.dry_run == false && inputs.build_type == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for release builds."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/reanimex-release.jks"
+          if [ ! -s "$RUNNER_TEMP/reanimex-release.jks" ]; then
+            echo "::error::Decoded release keystore is empty. Aborting release build."
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/reanimex-release.jks" >> "$GITHUB_ENV"
+          echo "SIGNING_LABEL=Signed with permanent release key." >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        if: inputs.dry_run == false
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle (with caching)
+        if: inputs.dry_run == false
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 8.11.1
+
+      - name: Build Nightly APKs
+        if: inputs.dry_run == false
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist_apks
+          ABI_FLAG=""
+          if [ "${{ inputs.abi_mode }}" = "arm64_only" ]; then
+            ABI_FLAG="-PabiMode=arm64_only"
+          fi
+          run_gradle_checked() {
+            set +e
+            gradle "$@" --continue --stacktrace 2>&1 | tee build.log
+            local rc=${PIPESTATUS[0]}
+            set -e
+            if [ "$rc" -ne 0 ]; then
+              echo "================ COMPILER ERROR SUMMARY ================"
+              local errs
+              errs=$(grep -E '^e: file://' build.log || true)
+              if [ -n "$errs" ]; then
+                echo "$errs"
+                {
+                  echo "### Kotlin Compiler Errors"
+                  echo '```text'
+                  echo "$errs"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+              else
+                tail -n 40 build.log
+              fi
+              exit "$rc"
+            fi
+          }
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            run_gradle_checked assembleNightlyDebug $ABI_FLAG
+            for f in app/build/outputs/apk/nightly/debug/*.apk; do
+              base=$(basename "$f")
+              cp "$f" "dist_apks/ReAnimeX-Nightly-v${VERSION_NAME}-debug-${base#app-nightly-}"
+            done
+          else
+            run_gradle_checked assembleNightlyRelease $ABI_FLAG
+            for f in app/build/outputs/apk/nightly/release/*.apk; do
+              base=$(basename "$f")
+              case "$base" in
+                *arm64-v8a*) cp "$f" "dist_apks/ReAnimeX-Nightly-v${VERSION_NAME}-arm64-v8a.apk" ;;
+                *armeabi-v7a*) cp "$f" "dist_apks/ReAnimeX-Nightly-v${VERSION_NAME}-armeabi-v7a.apk" ;;
+                *universal*) cp "$f" "dist_apks/ReAnimeX-Nightly-v${VERSION_NAME}-universal.apk" ;;
+                *) cp "$f" "dist_apks/ReAnimeX-Nightly-v${VERSION_NAME}.apk" ;;
+              esac
+            done
+          fi
+          (cd dist_apks && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh dist_apks/
+
+      - name: Upload Nightly APK Artifacts
+        if: inputs.dry_run == false && inputs.publish_release == false
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReAnimeX-Nightly-v${{ steps.ver.outputs.version_name }}-${{ inputs.build_type }}
+          path: dist_apks/*
+          retention-days: 3
+
+      - name: Generate Nightly Release Notes & SHA-256 Checksums
+        if: inputs.dry_run == false && inputs.publish_release == true
+        env:
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          CHANGELOG_SOURCE: ${{ inputs.changelog_source }}
+          EXTRA_NOTE: ${{ inputs.extra_note }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Re:anime X Nightly v${VERSION_NAME}"
+            echo ""
+            echo "> **Side-by-Side Nightly Build:** Installs as **Re:anime X Nightly** (\`com.obitoabyss.reanimex.nightly\`) without replacing your Stable app."
+            echo ""
+            if [ -n "$EXTRA_NOTE" ]; then
+              echo "> **Highlight:** ${EXTRA_NOTE}"
+              echo ""
+            fi
+            if [ -f RELEASE_NOTES.md ] && [ -s RELEASE_NOTES.md ] && [ "$CHANGELOG_SOURCE" != "git_commits" ]; then
+              cat RELEASE_NOTES.md
+              echo ""
+            fi
+            echo "### APK Checksums (SHA-256)"
+            echo '```'
+            cat dist_apks/SHA256SUMS.txt
+            echo '```'
+            echo ""
+            echo "**Build Info:** Nightly \`v${VERSION_NAME}\` (Code \`${VERSION_CODE}\`) · ${SIGNING_LABEL:-Debug build}"
+          } > generated_release_notes.md
+
+      - name: Commit version.properties & Publish to ObitoAbyss/Re-Anime-X-Nightly
+        if: inputs.dry_run == false && inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.NIGHTLY_REPO_TOKEN }}
+          NIGHTLY_REPO: "ObitoAbyss/Re-Anime-X-Nightly"
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION_NAME: ${{ steps.ver.outputs.version_name }}
+          VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" != "none" ]; then
+            git add version.properties
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: bump nightly version to v${VERSION_NAME} (code ${VERSION_CODE})"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
+          fi
+          if gh release view "$TAG" --repo "$NIGHTLY_REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$NIGHTLY_REPO" --notes-file generated_release_notes.md --latest
+            gh release upload "$TAG" dist_apks/*.apk dist_apks/SHA256SUMS.txt --repo "$NIGHTLY_REPO" --clobber
+          else
+            gh release create "$TAG" dist_apks/*.apk dist_apks/SHA256SUMS.txt --repo "$NIGHTLY_REPO" --title "Re:anime X Nightly ${TAG}" --notes-file generated_release_notes.md --latest
+          fi

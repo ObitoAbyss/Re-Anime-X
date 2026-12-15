@@ -31,6 +31,21 @@ android {
         val ghRepo = (System.getenv("GITHUB_REPOSITORY") ?: "").trim().ifBlank { "ObitoAbyss/Re-Anime-X" }
         buildConfigField("String", "GITHUB_REPO_ID", "\"$ghRepoId\"")
         buildConfigField("String", "GITHUB_REPO", "\"$ghRepo\"")
+        buildConfigField("String", "STABLE_REPO", "\"ObitoAbyss/Re-Anime-X\"")
+        buildConfigField("String", "NIGHTLY_REPO", "\"ObitoAbyss/Re-Anime-X-Nightly\"")
+    }
+
+    flavorDimensions += "channel"
+    productFlavors {
+        create("stable") {
+            dimension = "channel"
+            buildConfigField("Boolean", "IS_NIGHTLY", "false")
+        }
+        create("nightly") {
+            dimension = "channel"
+            applicationIdSuffix = ".nightly"
+            buildConfigField("Boolean", "IS_NIGHTLY", "true")
+        }
     }
 
     val abiMode = (project.findProperty("abiMode") as? String)?.trim().orEmpty()

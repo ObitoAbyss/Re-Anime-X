@@ -2002,7 +2002,7 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) {
             sitePrefs.markUpdateChecked()
             val res = withContext(Dispatchers.IO) {
-                AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA)
+                AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = BuildConfig.IS_NIGHTLY)
             }
             res.onSuccess { rel ->
                 if (rel.isNewer) {
@@ -2085,7 +2085,7 @@ class MainActivity : FragmentActivity() {
             activeSettings = settings
         }
         onNavigateOnlinePathCallback = { path ->
-            val base = SitePrefs.baseUrlFor(settings.activeDomain).trimEnd('/')
+            val base = SitePrefs.originUrlFor(settings.activeDomain).trimEnd('/')
             val cleanPath = if (path.startsWith("/")) path else "/$path"
             webView?.loadUrl(base + cleanPath)
         }
@@ -3160,7 +3160,7 @@ class MainActivity : FragmentActivity() {
                         if (!wvJson.isNullOrBlank()) {
                             runCatching { DiscordRpcManager.parseSearchResultsJson(wvJson) }
                         } else {
-                            val baseUrl = SitePrefs.baseUrlFor(settings.activeDomain).trimEnd('/')
+                            val baseUrl = SitePrefs.originUrlFor(settings.activeDomain).trimEnd('/')
                             val ua = runCatching { webView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
                             discordRpcManager.searchSiteAnime(baseUrl, query, ua)
                         }
@@ -3232,7 +3232,7 @@ class MainActivity : FragmentActivity() {
                             loadFreshWebView(SitePrefs.baseUrlFor(updated.activeDomain), updated)
                             statusMessage = "Switched site to ${SitePrefs.baseUrlFor(updated.activeDomain)}"
                         } else {
-                            statusMessage = "Enter a valid domain like reanime.to/home or reanime.cz"
+                            statusMessage = "Enter a valid domain like reanime.cz/home or reanime.wtf/home"
                         }
                     },
                     onRemoveCustomDomain = { domain ->
@@ -3749,7 +3749,7 @@ class MainActivity : FragmentActivity() {
                             statusMessage = "Checking GitHub Releases..."
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
-                                    AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA)
+                                    AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = BuildConfig.IS_NIGHTLY)
                                 }
                                 isCheckingUpdate = false
                                 sitePrefs.markUpdateChecked()

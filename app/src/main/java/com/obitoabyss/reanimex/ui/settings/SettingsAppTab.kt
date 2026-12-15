@@ -378,7 +378,7 @@ internal fun SettingsAppTab(
                     ReInput(
                         value = customDomainInput,
                         onValueChange = { customDomainInput = it },
-                        placeholder = "Custom domain (e.g. reanime.to)",
+                        placeholder = "Custom domain (e.g. reanime.cz/home)",
                         modifier = Modifier.weight(1f)
                     )
                     ReButton(
@@ -452,49 +452,37 @@ internal fun SettingsAppTab(
             Text("Check", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         ReDivider()
-        val isBetaChannel = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+        val companionRepo = if (BuildConfig.IS_NIGHTLY) BuildConfig.STABLE_REPO else BuildConfig.NIGHTLY_REPO
+        val companionUrl = "https://github.com/$companionRepo/releases/latest"
+        val companionTitle = if (BuildConfig.IS_NIGHTLY) "Download Re:anime X Stable" else "Try Re:anime X Nightly"
+        val companionSubtitle = if (BuildConfig.IS_NIGHTLY) {
+            "Install the tested Stable release side-by-side"
+        } else {
+            "Early features — installs side-by-side without replacing Stable"
+        }
+        val companionCtx = LocalContext.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable {
+                    runCatching {
+                        companionCtx.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(companionUrl)
+                            )
+                        )
+                    }
+                }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                Text("Update Channel", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = if (isBetaChannel) "Early beta builds (returns to Stable on next full release)" else "Tested stable releases",
-                    color = TextMuted,
-                    fontSize = 11.sp
-                )
+                Text(companionTitle, color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(companionSubtitle, color = TextMuted, fontSize = 11.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    SitePrefs.UPDATE_CHANNEL_STABLE to "Stable",
-                    SitePrefs.UPDATE_CHANNEL_BETA to "Beta"
-                ).forEach { (channelId, label) ->
-                    val selected = settings.updateChannel == channelId
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) LimeAccent.copy(alpha = 0.16f) else ObsidianBg)
-                            .border(
-                                1.dp,
-                                if (selected) LimeAccent.copy(alpha = 0.6f) else ObsidianBorder,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { if (!selected) onUpdateChannel(channelId) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) LimeAccent else TextMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
+            Icon(Icons.Outlined.OpenInNew, contentDescription = "Open", tint = LimeAccent, modifier = Modifier.size(15.dp))
         }
         ReDivider()
         Row(

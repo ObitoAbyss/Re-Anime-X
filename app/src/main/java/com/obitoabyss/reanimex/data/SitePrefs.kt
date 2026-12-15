@@ -113,6 +113,7 @@ class SitePrefs(context: Context) {
     fun load(): AppSettings {
         val active = prefs.getString(KEY_ACTIVE_DOMAIN, DEFAULT_DOMAIN)
             ?.let(::normalizeDomain)
+            ?.let(::migratePresetDomain)
             ?.takeIf { isValidHost(extractHost(it)) }
             ?: DEFAULT_DOMAIN
 
@@ -122,7 +123,7 @@ class SitePrefs(context: Context) {
             runCatching {
                 val arr = JSONArray(savedRaw)
                 for (i in 0 until arr.length()) {
-                    val d = normalizeDomain(arr.optString(i))
+                    val d = migratePresetDomain(normalizeDomain(arr.optString(i)))
                     if (isValidHost(extractHost(d))) saved.add(d)
                 }
             }
@@ -810,8 +811,18 @@ class SitePrefs(context: Context) {
         const val UNIT_SEC = "sec"
         const val UNIT_MIN = "min"
 
-        const val DEFAULT_DOMAIN = "reanime.to"
-        val PRESET_DOMAINS = listOf("reanime.to", "reanime.cz")
+        const val DEFAULT_DOMAIN = "reanime.cz/home"
+        val PRESET_DOMAINS = listOf("reanime.cz/home", "reanime.to/home", "reanime.wtf/home")
+
+        private val LEGACY_PRESET_MAP = mapOf(
+            "reanime.cz" to "reanime.cz/home",
+            "reanime.to" to "reanime.to/home",
+            "reanime.wtf" to "reanime.wtf/home"
+        )
+
+        fun migratePresetDomain(domain: String): String {
+            return LEGACY_PRESET_MAP[domain] ?: domain
+        }
 
         private val HOST_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
@@ -844,8 +855,13 @@ class SitePrefs(context: Context) {
         }
 
         fun baseUrlFor(domain: String): String {
-            val norm = normalizeDomain(domain).ifBlank { DEFAULT_DOMAIN }
+            val norm = migratePresetDomain(normalizeDomain(domain).ifBlank { DEFAULT_DOMAIN })
             return "https://$norm"
+        }
+
+        fun originUrlFor(domain: String): String {
+            val host = extractHost(domain).ifBlank { extractHost(DEFAULT_DOMAIN) }
+            return "https://$host"
         }
     }
 }

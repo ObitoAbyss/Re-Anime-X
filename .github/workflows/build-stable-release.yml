@@ -1,8 +1,13 @@
-name: "Build & Release Re:anime X"
+name: "Build & Release Stable"
 
 on:
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Preview version numbers only (skip build & release — finishes in ~5s)"
+        required: true
+        default: false
+        type: boolean
       build_type:
         description: "Build variant (release = signed + R8 minified; debug = fast test build)"
         required: true
@@ -12,12 +17,12 @@ on:
           - release
           - debug
       publish_release:
-        description: "Publish to GitHub Releases (false = upload as private workflow artifact only)"
+        description: "Publish to GitHub Releases (false = upload as workflow artifact only)"
         required: true
         default: true
         type: boolean
       bump:
-        description: "Version bump (none = keep current version without bumping)"
+        description: "Version bump (use dry_run=true to preview exact next versions before releasing)"
         required: true
         default: "patch"
         type: choice
@@ -28,7 +33,7 @@ on:
           - none
           - update_existing_tag
       target_version:
-        description: "Optional exact version (e.g. 1.0.0 or 1.1.0-beta.1)"
+        description: "Optional exact version (e.g. 1.1.0)"
         required: false
         default: ""
         type: string
@@ -46,14 +51,6 @@ on:
         required: false
         default: ""
         type: string
-      channel:
-        description: "Release channel (stable = Latest release; beta = GitHub Pre-release with -beta.N)"
-        required: true
-        default: "stable"
-        type: choice
-        options:
-          - stable
-          - beta
       abi_mode:
         description: "APK architectures (all = arm64+v7a+universal; arm64_only = faster personal test build)"
         required: false
@@ -67,7 +64,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-and-release-stable:
     runs-on: ubuntu-latest
 
     steps:
@@ -83,12 +80,12 @@ jobs:
           git fetch --tags --force
           git fetch origin main beta 2>/dev/null || true
 
-      - name: Resolve version
+      - name: Resolve Stable version & print bump preview
         id: ver
         env:
           BUMP: ${{ inputs.bump }}
-          CHANNEL: ${{ inputs.channel }}
           TARGET_VERSION: ${{ inputs.target_version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           read_code_from_ref() {
@@ -108,61 +105,78 @@ jobs:
 
           HIGHEST_STABLE_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v '-' | head -n 1 || true)
           HIGHEST_STABLE_VER="${HIGHEST_STABLE_TAG#v}"
-          HIGHEST_ANY_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
-          HIGHEST_ANY_VER="${HIGHEST_ANY_TAG#v}"
-
           BASE_CORE=$(if [ -n "$HIGHEST_STABLE_VER" ]; then printf '%s\n%s\n' "$CUR_CORE" "$HIGHEST_STABLE_VER" | sort -V | tail -n 1; else echo "$CUR_CORE"; fi)
+
+          IFS='.' read -r B_MAJ B_MIN B_PAT <<< "$BASE_CORE"
+          B_MAJ=${B_MAJ:-1}; B_MIN=${B_MIN:-0}; B_PAT=${B_PAT:-0}
+
+          PREVIEW_PATCH="${B_MAJ}.${B_MIN}.$((B_PAT + 1))"
+          PREVIEW_MINOR="${B_MAJ}.$((B_MIN + 1)).0"
+          PREVIEW_MAJOR="$((B_MAJ + 1)).0.0"
+
           CLEAN_TARGET=$(printf '%s' "$TARGET_VERSION" | tr -d ' \r\n' | sed 's/^v//')
           NEW_CODE=$((CUR_CODE + 1))
-          UPDATE_EXISTING="false"
 
           if [ "$BUMP" = "none" ]; then
-            if [ -n "$CLEAN_TARGET" ]; then
-              NEW_NAME="$CLEAN_TARGET"
-            elif [ "$CHANNEL" = "stable" ]; then
-              NEW_NAME="$CUR_CORE"
-            else
-              NEW_NAME="$CUR_NAME"
-            fi
+            NEW_NAME="${CLEAN_TARGET:-$CUR_CORE}"
             NEW_CODE=$(if [ "$CUR_CODE" -gt 0 ]; then echo "$CUR_CODE"; else echo 1; fi)
           elif [ "$BUMP" = "update_existing_tag" ]; then
-            UPDATE_EXISTING="true"
-            NEW_NAME="${CLEAN_TARGET:-${HIGHEST_ANY_VER:-$CUR_NAME}}"
+            NEW_NAME="${CLEAN_TARGET:-${HIGHEST_STABLE_VER:-$CUR_CORE}}"
           elif [ -n "$CLEAN_TARGET" ]; then
             NEW_NAME="$CLEAN_TARGET"
           else
-            IFS='.' read -r MAJ MIN PAT <<< "$BASE_CORE"
-            MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
-            if [ "$BUMP" = "major" ]; then MAJ=$((MAJ + 1)); MIN=0; PAT=0
-            elif [ "$BUMP" = "minor" ]; then MIN=$((MIN + 1)); PAT=0
-            else PAT=$((PAT + 1)); fi
-            CANDIDATE_CORE="${MAJ}.${MIN}.${PAT}"
-
-            if [ "$CHANNEL" = "beta" ]; then
-              BETA_N=1
-              NEW_NAME="${CANDIDATE_CORE}-beta.${BETA_N}"
-              while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
-                BETA_N=$((BETA_N + 1))
-                NEW_NAME="${CANDIDATE_CORE}-beta.${BETA_N}"
-              done
+            if [ "$BUMP" = "major" ]; then
+              NEW_NAME="$PREVIEW_MAJOR"
+            elif [ "$BUMP" = "minor" ]; then
+              NEW_NAME="$PREVIEW_MINOR"
             else
-              NEW_NAME="$CANDIDATE_CORE"
-              while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
-                PAT=$((PAT + 1))
-                NEW_NAME="${MAJ}.${MIN}.${PAT}"
-              done
+              NEW_NAME="$PREVIEW_PATCH"
             fi
+            IFS='.' read -r N_MAJ N_MIN N_PAT <<< "$NEW_NAME"
+            while git rev-parse "refs/tags/v${NEW_NAME}" >/dev/null 2>&1; do
+              N_PAT=$((N_PAT + 1))
+              NEW_NAME="${N_MAJ}.${N_MIN}.${N_PAT}"
+            done
           fi
 
-          printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.properties
-          echo "prev_tag=${HIGHEST_ANY_TAG}" >> "$GITHUB_OUTPUT"
+          # Compute what the NEXT bumps after this run will look like
+          IFS='.' read -r F_MAJ F_MIN F_PAT <<< "${NEW_NAME%%-*}"
+          NEXT_PATCH="${F_MAJ}.${F_MIN}.$((F_PAT + 1))"
+          NEXT_MINOR="${F_MAJ}.$((F_MIN + 1)).0"
+          NEXT_MAJOR="$((F_MAJ + 1)).0.0"
+
+          {
+            echo "## Re:anime X Stable — Version Preview"
+            echo ""
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "> **Dry Run Mode:** No APK was built and no release was published."
+              echo ""
+            fi
+            echo "| Setting | Value |"
+            echo "| :--- | :--- |"
+            echo "| Current base version | \`v${BASE_CORE}\` (Code \`${CUR_CODE}\`) |"
+            echo "| Selected bump (\`${BUMP}\`) | **\`v${NEW_NAME}\`** (Code \`${NEW_CODE}\`) |"
+            echo "| If you choose \`patch\` now | \`v${PREVIEW_PATCH}\` |"
+            echo "| If you choose \`minor\` now | \`v${PREVIEW_MINOR}\` |"
+            echo "| If you choose \`major\` now | \`v${PREVIEW_MAJOR}\` |"
+            echo ""
+            echo "### Next Bumps After \`v${NEW_NAME}\`"
+            echo "- \`patch\` → \`v${NEXT_PATCH}\`"
+            echo "- \`minor\` → \`v${NEXT_MINOR}\`"
+            echo "- \`major\` → \`v${NEXT_MAJOR}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$DRY_RUN" != "true" ]; then
+            printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.properties
+          fi
+
+          echo "prev_tag=${HIGHEST_STABLE_TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${NEW_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=v${NEW_NAME}" >> "$GITHUB_OUTPUT"
-          echo "update_existing=${UPDATE_EXISTING}" >> "$GITHUB_OUTPUT"
 
       - name: Decode permanent signing keystore
-        if: inputs.build_type == 'release'
+        if: inputs.dry_run == false && inputs.build_type == 'release'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -171,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for release builds. Aborting to prevent publishing a debug-signed APK."
+            echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for release builds."
             exit 1
           fi
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/reanimex-release.jks"
@@ -182,18 +196,21 @@ jobs:
           echo "KEYSTORE_FILE=$RUNNER_TEMP/reanimex-release.jks" >> "$GITHUB_ENV"
           echo "SIGNING_LABEL=Signed with permanent release key." >> "$GITHUB_ENV"
 
-      - name: Set up JDK 21 (builds Java 17 Android bytecode faster)
+      - name: Set up JDK 21
+        if: inputs.dry_run == false
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
       - name: Set up Gradle (with caching)
+        if: inputs.dry_run == false
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: 8.11.1
 
-      - name: Build APKs (arm64-v8a + armeabi-v7a + universal)
+      - name: Build Stable APKs
+        if: inputs.dry_run == false
         env:
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           BUILD_TYPE: ${{ inputs.build_type }}
@@ -215,7 +232,6 @@ jobs:
             local rc=${PIPESTATUS[0]}
             set -e
             if [ "$rc" -ne 0 ]; then
-              echo ""
               echo "================ COMPILER ERROR SUMMARY ================"
               local errs
               errs=$(grep -E '^e: file://' build.log || true)
@@ -230,47 +246,44 @@ jobs:
               else
                 tail -n 40 build.log
               fi
-              echo "========================================================"
               exit "$rc"
             fi
           }
           if [ "$BUILD_TYPE" = "debug" ]; then
-            run_gradle_checked assembleDebug $ABI_FLAG
-            for f in app/build/outputs/apk/debug/*.apk; do
+            run_gradle_checked assembleStableDebug $ABI_FLAG
+            for f in app/build/outputs/apk/stable/debug/*.apk; do
               base=$(basename "$f")
-              cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}-debug-${base#app-}"
+              cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}-debug-${base#app-stable-}"
             done
           else
-            run_gradle_checked assembleRelease $ABI_FLAG
-            if [ -f app/build/outputs/apk/release/app-arm64-v8a-release.apk ]; then
-              cp app/build/outputs/apk/release/app-arm64-v8a-release.apk "dist_apks/ReAnimeX-v${VERSION_NAME}-arm64-v8a.apk"
-            fi
-            if [ -f app/build/outputs/apk/release/app-armeabi-v7a-release.apk ]; then
-              cp app/build/outputs/apk/release/app-armeabi-v7a-release.apk "dist_apks/ReAnimeX-v${VERSION_NAME}-armeabi-v7a.apk"
-            fi
-            if [ -f app/build/outputs/apk/release/app-universal-release.apk ]; then
-              cp app/build/outputs/apk/release/app-universal-release.apk "dist_apks/ReAnimeX-v${VERSION_NAME}-universal.apk"
-            elif [ -f app/build/outputs/apk/release/app-release.apk ]; then
-              cp app/build/outputs/apk/release/app-release.apk "dist_apks/ReAnimeX-v${VERSION_NAME}.apk"
-            fi
+            run_gradle_checked assembleStableRelease $ABI_FLAG
+            for f in app/build/outputs/apk/stable/release/*.apk; do
+              base=$(basename "$f")
+              case "$base" in
+                *arm64-v8a*) cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}-arm64-v8a.apk" ;;
+                *armeabi-v7a*) cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}-armeabi-v7a.apk" ;;
+                *universal*) cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}-universal.apk" ;;
+                *) cp "$f" "dist_apks/ReAnimeX-v${VERSION_NAME}.apk" ;;
+              esac
+            done
           fi
+          (cd dist_apks && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh dist_apks/
 
       - name: Upload APK Artifacts
-        if: inputs.publish_release == false
+        if: inputs.dry_run == false && inputs.publish_release == false
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: ReAnimeX-v${{ steps.ver.outputs.version_name }}-${{ inputs.build_type }}
-          path: dist_apks/*.apk
+          name: ReAnimeX-Stable-v${{ steps.ver.outputs.version_name }}-${{ inputs.build_type }}
+          path: dist_apks/*
           retention-days: 3
 
       - name: Generate Release Notes & SHA-256 Checksums
-        if: inputs.publish_release == true
+        if: inputs.dry_run == false && inputs.publish_release == true
         env:
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
-          PREV_TAG: ${{ steps.ver.outputs.prev_tag }}
           CHANGELOG_SOURCE: ${{ inputs.changelog_source }}
           EXTRA_NOTE: ${{ inputs.extra_note }}
         run: |
@@ -288,37 +301,34 @@ jobs:
             fi
             echo "### APK Checksums (SHA-256)"
             echo '```'
-            (cd dist_apks && sha256sum *.apk)
+            cat dist_apks/SHA256SUMS.txt
             echo '```'
             echo ""
-            echo "**Build Info:** Version \`v${VERSION_NAME}\` (Code \`${VERSION_CODE}\`) · ${SIGNING_LABEL:-Debug build}"
+            echo "**Build Info:** Stable \`v${VERSION_NAME}\` (Code \`${VERSION_CODE}\`) · ${SIGNING_LABEL:-Debug build}"
           } > generated_release_notes.md
 
-      - name: Commit version.properties & Publish GitHub Release
-        if: inputs.publish_release == true
+      - name: Commit version.properties & Publish Stable GitHub Release
+        if: inputs.dry_run == false && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION_NAME: ${{ steps.ver.outputs.version_name }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
           BUMP: ${{ inputs.bump }}
-          CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
           if [ "$BUMP" != "none" ]; then
             git add version.properties
             if ! git diff --cached --quiet; then
-              git commit -m "chore: bump version to v${VERSION_NAME} (code ${VERSION_CODE})"
+              git commit -m "chore: bump stable version to v${VERSION_NAME} (code ${VERSION_CODE})"
               git push origin "HEAD:${GITHUB_REF_NAME}"
             fi
           fi
           git tag -f "$TAG"
           git push -f origin "$TAG"
-          FLAGS=""
-          if [ "$CHANNEL" = "beta" ]; then FLAGS="--prerelease"; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file generated_release_notes.md $FLAGS
-            gh release upload "$TAG" dist_apks/*.apk --clobber
+            gh release edit "$TAG" --notes-file generated_release_notes.md --latest
+            gh release upload "$TAG" dist_apks/*.apk dist_apks/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" dist_apks/*.apk --title "Re:anime X ${TAG}" --notes-file generated_release_notes.md $FLAGS
+            gh release create "$TAG" dist_apks/*.apk dist_apks/SHA256SUMS.txt --title "Re:anime X ${TAG}" --notes-file generated_release_notes.md --latest
           fi
