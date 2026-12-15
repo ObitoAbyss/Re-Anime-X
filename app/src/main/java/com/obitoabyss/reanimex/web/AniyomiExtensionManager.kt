@@ -305,7 +305,7 @@ class AniyomiExtensionManager(
                     throw IllegalStateException("createHttpServer() failed for ${source.name}: ${err::class.java.simpleName}: ${err.message}", err)
                 } ?: throw IllegalStateException("Extension ${source.name} returned placeholder URL (${HttpServer.PLACEHOLDER_URL}) but createHttpServer() returned null")
                 runCatching {
-                    if (!created.isAlive) created.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true)
+                    if (!created.isAlive) created.start(25_000, true)
                 }.getOrElse { err ->
                     runCatching { created.stop() }
                     throw IllegalStateException("Extension HttpServer failed to start for ${source.name}: ${err::class.java.simpleName}: ${err.message}", err)

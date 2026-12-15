@@ -189,13 +189,16 @@ import com.obitoabyss.reanimex.ui.ReSegmentPill
 import com.obitoabyss.reanimex.ui.ReSwitch
 import com.obitoabyss.reanimex.ui.ReToggleRow
 import com.obitoabyss.reanimex.ui.rememberVerticalDragReorderState
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 
 @Composable
 internal fun SettingsAppTab(
     state: SettingsUiState,
     actions: SettingsActions,
     openUrl: (String) -> Unit,
-    onOpenDeveloper: () -> Unit
+    onOpenDeveloper: () -> Unit,
+    onOpenAppLock: () -> Unit
 ) {
     val settings = state.settings
     val discordRpcState = state.discordRpcState
@@ -216,7 +219,6 @@ internal fun SettingsAppTab(
     val onUpdateFlags = actions.onUpdateFlags
 
     val localCtx = LocalContext.current
-    var appLockPinInput by remember(settings.appLockPin) { mutableStateOf(settings.appLockPin) }
     var showCustomDomainField by remember { mutableStateOf(false) }
     var customDomainInput by remember { mutableStateOf("") }
     var versionTapCount by remember { mutableIntStateOf(0) }
@@ -277,83 +279,42 @@ internal fun SettingsAppTab(
     }
 
     ReSection("App Lock & Privacy", Icons.Outlined.Lock) {
-        ReToggleRow(
-            title = "Biometric / Device App Lock",
-            subtitle = "Require Fingerprint, Face, or PIN to open Re:anime X",
-            checked = settings.appLockEnabled,
-            onCheckedChange = { onUpdateAppLock(it, null, null, null, null) }
-        )
-        if (settings.appLockEnabled) {
-            ReDivider()
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("Auto-Lock Delay", color = TextMuted, fontSize = 11.sp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(0 to "Immediately", 1 to "1 min", 5 to "5 min").forEach { (mins, lbl) ->
-                        val sel = settings.appLockTimeoutMin == mins
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (sel) LimeAccent.copy(alpha = 0.16f) else ObsidianCard)
-                                .border(1.dp, if (sel) LimeAccent.copy(alpha = 0.55f) else ObsidianBorder, RoundedCornerShape(7.dp))
-                                .clickable { onUpdateAppLock(null, mins, null, null, null) }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(lbl, color = if (sel) LimeAccent else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
+        val authLabel = when (settings.appLockAuthType) {
+            SitePrefs.APPLOCK_AUTH_DIGITS -> if (settings.appLockBiometricEnabled) "Digits + Biometric" else "Digits PIN"
+            SitePrefs.APPLOCK_AUTH_PASSWORD -> if (settings.appLockBiometricEnabled) "Password + Biometric" else "Password"
+            else -> "Biometric / Device"
+        }
+        val recentsLabel = if (settings.appLockRecentsMode == SitePrefs.RECENTS_BLACK) " · Recents Hidden" else ""
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenAppLock() }
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("App Lock & Privacy", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (settings.appLockEnabled) "$authLabel$recentsLabel" else "Off$recentsLabel",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (settings.appLockEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(LimeAccent.copy(alpha = 0.16f))
+                            .border(1.dp, LimeAccent.copy(alpha = 0.4f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("ON", color = LimeAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                Text("Fallback PIN (Optional, 4-6 digits)", color = TextMuted, fontSize = 11.sp)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ReInput(
-                        value = appLockPinInput,
-                        onValueChange = { appLockPinInput = it.filter { c -> c.isDigit() }.take(6) },
-                        placeholder = "e.g. 1234 (optional)",
-                        keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ReButton(
-                        text = "Save",
-                        primary = true,
-                        onClick = { onUpdateAppLock(null, null, null, appLockPinInput, null) }
-                    )
-                }
+                Icon(Icons.Outlined.ChevronRight, contentDescription = "Open App Lock", tint = TextMuted, modifier = Modifier.size(18.dp))
             }
-        }
-        ReDivider()
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Text("Recents Privacy", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(
-                if (settings.appLockRecentsMode == SitePrefs.RECENTS_BLACK)
-                    "Hides app preview & blocks screenshots via Android FLAG_SECURE"
-                else
-                    "Show normal preview in Android app switcher",
-                color = TextMuted,
-                fontSize = 11.sp
-            )
-            ReAnimePillBar(
-                options = listOf(
-                    SitePrefs.RECENTS_OFF to "Off",
-                    SitePrefs.RECENTS_BLACK to "Hide (Secure)"
-                ),
-                selectedKey = if (settings.appLockRecentsMode == SitePrefs.RECENTS_BLACK) SitePrefs.RECENTS_BLACK else SitePrefs.RECENTS_OFF,
-                onSelect = { mode -> onUpdateAppLock(null, null, null, null, mode) },
-                height = 34.dp
-            )
         }
     }
 
@@ -417,7 +378,7 @@ internal fun SettingsAppTab(
                     ReInput(
                         value = customDomainInput,
                         onValueChange = { customDomainInput = it },
-                        placeholder = "Custom domain (e.g. reanime.to)",
+                        placeholder = "Custom domain (e.g. reanime.cz/home)",
                         modifier = Modifier.weight(1f)
                     )
                     ReButton(
@@ -491,49 +452,37 @@ internal fun SettingsAppTab(
             Text("Check", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
         ReDivider()
-        val isBetaChannel = settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+        val companionRepo = if (BuildConfig.IS_NIGHTLY) BuildConfig.STABLE_REPO else BuildConfig.NIGHTLY_REPO
+        val companionUrl = "https://github.com/$companionRepo/releases/latest"
+        val companionTitle = if (BuildConfig.IS_NIGHTLY) "Download Re:anime X Stable" else "Try Re:anime X Nightly"
+        val companionSubtitle = if (BuildConfig.IS_NIGHTLY) {
+            "Install the tested Stable release side-by-side"
+        } else {
+            "Early features — installs side-by-side without replacing Stable"
+        }
+        val companionCtx = LocalContext.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clickable {
+                    runCatching {
+                        companionCtx.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(companionUrl)
+                            )
+                        )
+                    }
+                }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                Text("Update Channel", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = if (isBetaChannel) "Early beta builds (returns to Stable on next full release)" else "Tested stable releases",
-                    color = TextMuted,
-                    fontSize = 11.sp
-                )
+                Text(companionTitle, color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Text(companionSubtitle, color = TextMuted, fontSize = 11.sp)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    SitePrefs.UPDATE_CHANNEL_STABLE to "Stable",
-                    SitePrefs.UPDATE_CHANNEL_BETA to "Beta"
-                ).forEach { (channelId, label) ->
-                    val selected = settings.updateChannel == channelId
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) LimeAccent.copy(alpha = 0.16f) else ObsidianBg)
-                            .border(
-                                1.dp,
-                                if (selected) LimeAccent.copy(alpha = 0.6f) else ObsidianBorder,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable { if (!selected) onUpdateChannel(channelId) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (selected) LimeAccent else TextMuted,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
+            Icon(Icons.Outlined.OpenInNew, contentDescription = "Open", tint = LimeAccent, modifier = Modifier.size(15.dp))
         }
         ReDivider()
         Row(
@@ -841,3 +790,215 @@ internal fun DeveloperSubPage(
     }
 }
 
+
+@Composable
+internal fun AppLockSubPage(
+    settings: AppSettings,
+    onUpdateAppLock: (
+        enabled: Boolean?,
+        timeoutMin: Int?,
+        hideRecents: Boolean?,
+        pin: String?,
+        recentsMode: String?,
+        authType: String?,
+        biometricEnabled: Boolean?
+    ) -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+    var secretInput by remember(settings.appLockPin, settings.appLockAuthType) {
+        mutableStateOf(
+            if (settings.appLockAuthType == SitePrefs.APPLOCK_AUTH_DIGITS) {
+                settings.appLockPin.filter { it.isDigit() }
+            } else {
+                settings.appLockPin
+            }
+        )
+    }
+    var showSecret by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Outlined.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("App Lock & Privacy", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("Configure PIN, password, biometrics & recents protection", color = TextMuted, fontSize = 11.sp)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ReSection("Lock Protection", Icons.Outlined.Lock) {
+                ReToggleRow(
+                    title = "Enable App Lock",
+                    subtitle = "Require authentication when opening or returning to Re:anime X",
+                    checked = settings.appLockEnabled,
+                    onCheckedChange = { onUpdateAppLock(it, null, null, null, null, null, null) }
+                )
+
+                if (settings.appLockEnabled) {
+                    ReDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Unlock Method", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                SitePrefs.APPLOCK_AUTH_DIGITS to "Digits",
+                                SitePrefs.APPLOCK_AUTH_PASSWORD to "Password",
+                                SitePrefs.APPLOCK_AUTH_BIOMETRIC to "Biometric"
+                            ).forEach { (mode, lbl) ->
+                                val sel = settings.appLockAuthType == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (sel) LimeAccent.copy(alpha = 0.16f) else ObsidianCard)
+                                        .border(1.dp, if (sel) LimeAccent.copy(alpha = 0.55f) else ObsidianBorder, RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            if (mode == SitePrefs.APPLOCK_AUTH_DIGITS) {
+                                                secretInput = secretInput.filter { it.isDigit() }.take(8)
+                                            }
+                                            onUpdateAppLock(null, null, null, null, null, mode, null)
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, color = if (sel) LimeAccent else TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        if (settings.appLockAuthType != SitePrefs.APPLOCK_AUTH_BIOMETRIC) {
+                            val isDigits = settings.appLockAuthType == SitePrefs.APPLOCK_AUTH_DIGITS
+                            Text(
+                                text = if (isDigits) "Digits PIN (4–8 digits, numeric keypad)" else "Password (alphabets / characters)",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ReInput(
+                                    value = secretInput,
+                                    onValueChange = { v ->
+                                        secretInput = if (isDigits) v.filter { it.isDigit() }.take(8) else v.take(32)
+                                    },
+                                    placeholder = if (isDigits) "Enter 4-8 digits" else "Enter password",
+                                    keyboardType = if (isDigits) KeyboardType.NumberPassword else KeyboardType.Password,
+                                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ReButton(
+                                    text = if (showSecret) "Hide" else "Show",
+                                    primary = false,
+                                    onClick = { showSecret = !showSecret }
+                                )
+                                ReButton(
+                                    text = "Save",
+                                    primary = true,
+                                    enabled = if (isDigits) secretInput.length >= 4 else secretInput.isNotBlank(),
+                                    onClick = {
+                                        onUpdateAppLock(null, null, null, secretInput, null, settings.appLockAuthType, null)
+                                    }
+                                )
+                            }
+                            if (settings.appLockPin.isBlank()) {
+                                Text(
+                                    text = if (isDigits) "Save at least 4 digits to lock with a PIN." else "Save a password to lock with a password.",
+                                    color = Color(0xFFFBBF24),
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (settings.appLockAuthType != SitePrefs.APPLOCK_AUTH_BIOMETRIC) {
+                        ReDivider()
+                        ReToggleRow(
+                            title = "Allow Biometric Unlock",
+                            subtitle = "Also show Fingerprint / Face ID prompt on the lock screen",
+                            checked = settings.appLockBiometricEnabled,
+                            onCheckedChange = { onUpdateAppLock(null, null, null, null, null, null, it) }
+                        )
+                    }
+
+                    ReDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Auto-Lock Delay", color = TextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0 to "Immediately", 1 to "1 min", 5 to "5 min").forEach { (mins, lbl) ->
+                                val sel = settings.appLockTimeoutMin == mins
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (sel) LimeAccent.copy(alpha = 0.16f) else ObsidianCard)
+                                        .border(1.dp, if (sel) LimeAccent.copy(alpha = 0.55f) else ObsidianBorder, RoundedCornerShape(7.dp))
+                                        .clickable { onUpdateAppLock(null, mins, null, null, null, null, null) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, color = if (sel) LimeAccent else TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ReSection("Recents Privacy", Icons.Outlined.Lock) {
+                val hideInRecents = settings.appLockRecentsMode == SitePrefs.RECENTS_BLACK
+                ReToggleRow(
+                    title = "Pitch-Black Recents Screen",
+                    subtitle = if (hideInRecents)
+                        "Hides app preview with a pitch-black screen in Android app switcher"
+                    else
+                        "Show normal preview in Android app switcher",
+                    checked = hideInRecents,
+                    onCheckedChange = { enabled ->
+                        onUpdateAppLock(
+                            null,
+                            null,
+                            null,
+                            null,
+                            if (enabled) SitePrefs.RECENTS_BLACK else SitePrefs.RECENTS_OFF,
+                            null,
+                            null
+                        )
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}

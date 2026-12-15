@@ -1180,6 +1180,25 @@ class OfflineDownloadEngine(
         val speedWindowBytes = AtomicLong(0L)
         val lastSpeedCalcMs = AtomicLong(0L)
         val smoothedSpeedBps = AtomicLong(0L)
+        val lastNetworkByteMs = AtomicLong(System.currentTimeMillis())
+
+        fun recordNetworkBytes(delta: Long) {
+            if (delta <= 0L) return
+            val nowMs = System.currentTimeMillis()
+            lastNetworkByteMs.set(nowMs)
+            if (lastSpeedCalcMs.get() == 0L) {
+                lastSpeedCalcMs.compareAndSet(0L, nowMs - 250L)
+            }
+            val winBytes = speedWindowBytes.addAndGet(delta)
+            val prevMs = lastSpeedCalcMs.get()
+            val elapsedMs = nowMs - prevMs
+            if (elapsedMs >= 500L && lastSpeedCalcMs.compareAndSet(prevMs, nowMs)) {
+                speedWindowBytes.addAndGet(-winBytes)
+                val instBps = (winBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
+                val prevSpd = smoothedSpeedBps.get()
+                smoothedSpeedBps.set(if (prevSpd <= 0L) instBps else ((prevSpd * 3L + instBps * 2L) / 5L))
+            }
+        }
 
         val fatalError = AtomicReference<String?>(null)
         val abortFlag = AtomicInteger(0)
@@ -1190,7 +1209,11 @@ class OfflineDownloadEngine(
         logger.log("DL", "Stream-Append START ($trackPrefix): $cleanKey — $startIdx/$totalSegs")
 
         // Launch bounded parallel segment fetchers with dynamic lookahead & parallel decrypt/TS-validation
-        val workerCount = minOf(configuredWorkerCount.coerceIn(2, 16), (totalSegs - startIdx).coerceAtLeast(1))
+        val usesLocalExtProxy = segments.firstOrNull { !it.isGap }?.url?.let { u ->
+            runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(u)) }.getOrDefault(false)
+        } ?: false
+        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 8
+        val workerCount = minOf(configuredWorkerCount.coerceIn(2, maxWorkersForTrack), (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
@@ -1218,7 +1241,9 @@ class OfflineDownloadEngine(
                         byteRangeStart = seg.byteRange?.start,
                         byteRangeEnd = seg.byteRange?.endInclusive,
                         isBinaryMedia = true,
-                        allowLocalTest = allowLocalTestUrls
+                        allowLocalTest = allowLocalTestUrls,
+                        callTimeoutMs = 90_000L,
+                        onBytesRead = { delta -> recordNetworkBytes(delta) }
                     )
                     when (val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)) {
                         is MediaHttpClient.FetchResult.Success -> {
@@ -1238,19 +1263,7 @@ class OfflineDownloadEngine(
                                 segmentFailures[idx] = "Segment #$idx rejected: ${prepRes.reason}"
                                 continue
                             }
-                            val nowMs = System.currentTimeMillis()
-                            if (lastSpeedCalcMs.get() == 0L) {
-                                lastSpeedCalcMs.compareAndSet(0L, nowMs - 250L)
-                            }
-                            val winBytes = speedWindowBytes.addAndGet(res.bytesWritten)
-                            val prevMs = lastSpeedCalcMs.get()
-                            val elapsedMs = nowMs - prevMs
-                            if (elapsedMs >= 450L && lastSpeedCalcMs.compareAndSet(prevMs, nowMs)) {
-                                speedWindowBytes.addAndGet(-winBytes)
-                                val instBps = (winBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
-                                val prevSpd = smoothedSpeedBps.get()
-                                smoothedSpeedBps.set(if (prevSpd <= 0L) instBps else ((prevSpd + instBps) / 2L))
-                            }
+                            // Live speed is already tracked per 64 KB chunk via onBytesRead (avoids double-counting)
                         }
                         is MediaHttpClient.FetchResult.HttpError -> {
                             runCatching { tmpFile.delete() }
@@ -1291,6 +1304,8 @@ class OfflineDownloadEngine(
                 val fos = FileOutputStream(partFile, /* append = */ startIdx > 0)
                 BufferedOutputStream(fos, 256 * 1024).use { out ->
                     var idx = startIdx
+                    var lastWriteMs = System.currentTimeMillis()
+                    var lastStallEmitMs = 0L
                     try {
                     while (idx < totalSegs && isActive) {
                         val seg = segments[idx]
@@ -1312,6 +1327,17 @@ class OfflineDownloadEngine(
                                     cleanKey, trackPrefix, idx - 1, currentOffset, manifest.fingerprint, totalSegs, manifest.isAudioTrack, isComplete = false, originatingGen = originatingGen
                                 )
                                 break
+                            }
+                            val nowWaitMs = System.currentTimeMillis()
+                            if (nowWaitMs - lastStallEmitMs >= 500L) {
+                                lastStallEmitMs = nowWaitMs
+                                val idleNetMs = nowWaitMs - lastNetworkByteMs.get()
+                                if (idleNetMs >= 6_000L) {
+                                    smoothedSpeedBps.set(0L)
+                                    emitCommittedProgress(cleanKey, tracker, currentOffset, 0L, force = true, originatingGen = originatingGen)
+                                } else {
+                                    emitCommittedProgress(cleanKey, tracker, currentOffset, smoothedSpeedBps.get(), force = false, originatingGen = originatingGen)
+                                }
                             }
                             delay(20L)
                             continue
@@ -1344,6 +1370,7 @@ class OfflineDownloadEngine(
                                 committedDur += segDur
                                 idx++
                                 nextWriteIndex.set(idx)
+                                lastWriteMs = System.currentTimeMillis()
 
                                 if (!trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
                                     t.committedDurationSec[trackPrefix] = committedDur
@@ -1504,7 +1531,8 @@ class OfflineDownloadEngine(
                         byteRangeStart = mapSpec.byteRange?.start,
                         byteRangeEnd = mapSpec.byteRange?.endInclusive,
                         isBinaryMedia = true,
-                        allowLocalTest = allowLocalTestUrls
+                        allowLocalTest = allowLocalTestUrls,
+                        callTimeoutMs = 90_000L
                     )
                     val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
                     if (fetchRes !is MediaHttpClient.FetchResult.Success) {
@@ -1543,7 +1571,8 @@ class OfflineDownloadEngine(
                     byteRangeStart = seg.byteRange?.start,
                     byteRangeEnd = seg.byteRange?.endInclusive,
                     isBinaryMedia = true,
-                    allowLocalTest = allowLocalTestUrls
+                    allowLocalTest = allowLocalTestUrls,
+                    callTimeoutMs = 90_000L
                 )
                 val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
                 if (fetchRes !is MediaHttpClient.FetchResult.Success) {
@@ -2545,123 +2574,134 @@ class OfflineDownloadEngine(
                 var completedTransfer = false
                 var lastIoErr: Throwable? = null
 
+                val directHeaders = buildMap {
+                    put("User-Agent", headers["User-Agent"] ?: "Mozilla/5.0")
+                    headers.forEach { (k, v) ->
+                        if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
+                            put(k, v)
+                        }
+                    }
+                }
                 while (attempt < maxAttempts && !completedTransfer) {
                     currentCoroutineContext().ensureActive()
                     attempt++
                     val resumeFrom = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
                     totalRead = resumeFrom
-                    val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", headers["User-Agent"] ?: "Mozilla/5.0")
-                        headers.forEach { (k, v) ->
-                            if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
-                                setRequestProperty(k, v)
-                            }
-                        }
-                        if (resumeFrom > 0L) {
-                            setRequestProperty("Range", "bytes=$resumeFrom-")
-                        }
-                    }
-                    val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
-                        runCatching { conn.disconnect() }
-                    }
+                    var resetAndRetry = false
                     try {
-                        val code = conn.responseCode
-                        currentCoroutineContext().ensureActive()
-                        if (code == 416 && resumeFrom > 0L) {
-                            partFile.delete()
-                            totalRead = 0L
-                            headLen = 0
-                            continue
-                        }
-                        if (code !in 200..299) {
-                            error("Direct stream HTTP $code")
-                        }
-                        val cType = conn.contentType?.lowercase().orEmpty()
-                        val cDisp = conn.getHeaderField("Content-Disposition")?.lowercase().orEmpty()
-                        lastCType = cType
-                        lastCDisp = cDisp
-                        if (cType.contains("text/html") || cType.contains("application/json") || cType.contains("dash+xml")) {
-                            error("Direct stream returned non-video Content-Type: $cType")
-                        }
-
-                        val isPartial = (code == 206 && resumeFrom > 0L)
-                        val rawLen = conn.contentLengthLong
-                        if (isPartial) {
-                            val cRange = conn.getHeaderField("Content-Range").orEmpty()
-                            val totalFromRange = cRange.substringAfter('/', "").trim().toLongOrNull()
-                            contentLen = when {
-                                totalFromRange != null && totalFromRange > 0L -> totalFromRange
-                                rawLen > 0L -> resumeFrom + rawLen
-                                else -> contentLen
+                        MediaHttpClient.openDirectStream(
+                            url = url,
+                            headers = directHeaders,
+                            resumeFrom = resumeFrom,
+                            allowLocalTest = allowLocalTestUrls
+                        ) { resp, _ ->
+                            val code = resp.code
+                            currentCoroutineContext().ensureActive()
+                            if (code == 416 && resumeFrom > 0L) {
+                                partFile.delete()
+                                totalRead = 0L
+                                headLen = 0
+                                resetAndRetry = true
+                                return@openDirectStream
                             }
-                        } else {
-                            totalRead = 0L
-                            headLen = 0
-                            contentLen = rawLen
-                        }
-
-                        val buf = ByteArray(64 * 1024)
-                        var lastEmitMs = 0L
-                        val attemptStartMs = System.currentTimeMillis()
-                        val bytesAtAttemptStart = totalRead
-                        conn.inputStream.use { inp ->
-                            BufferedOutputStream(FileOutputStream(partFile, isPartial), 64 * 1024).use { out ->
-                                while (currentCoroutineContext().isActive) {
-                                    val n = inp.read(buf)
-                                    if (n <= 0) break
-                                    if (headLen < headBytes.size) {
-                                        val take = minOf(n, headBytes.size - headLen)
-                                        System.arraycopy(buf, 0, headBytes, headLen, take)
-                                        headLen += take
-                                    }
-                                    out.write(buf, 0, n)
-                                    totalRead += n
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastEmitMs >= 350L) {
-                                        lastEmitMs = now
-                                        val elapsedSec = ((now - attemptStartMs).coerceAtLeast(250L)) / 1000.0
-                                        val deltaBytes = (totalRead - bytesAtAttemptStart).coerceAtLeast(0L)
-                                        val speed = (deltaBytes / elapsedSec).toLong()
-                                        val frac = if (contentLen > 0L) (totalRead.toFloat() / contentLen.toFloat()).coerceIn(0.01f, 0.99f) else 0.5f
-                                        val eta = if (contentLen > totalRead && speed > 0L) (contentLen - totalRead) / speed else -1L
-                                        val stillActive = generationTracker.withCurrentGeneration(clean, effectiveGen) {
-                                            publishProgressState(
-                                                DownloadProgressState(
-                                                    episodeKey = clean,
-                                                    slug = meta?.slug.orEmpty(),
-                                                    title = meta?.title.orEmpty(),
-                                                    ep = meta?.ep ?: "1",
-                                                    lang = meta?.lang ?: "sub",
-                                                    server = meta?.server ?: "EXT",
-                                                    watchUrl = meta?.watchUrl.orEmpty(),
-                                                    posterUrl = meta?.posterUrl.orEmpty(),
-                                                    status = DownloadStatus.DOWNLOADING,
-                                                    progress = frac,
-                                                    fetchedSegments = (frac * 100f).toInt().coerceIn(1, 99),
-                                                    totalSegments = 100,
-                                                    downloadedBytes = totalRead,
-                                                    totalBytes = contentLen.coerceAtLeast(0L),
-                                                    speedBytesPerSec = speed,
-                                                    etaSeconds = eta,
-                                                    updatedAtMs = now
-                                                )
-                                            )
-                                            true
-                                        } ?: false
-                                        if (!stillActive) throw CancellationException("Superseded by newer generation")
-                                    }
+                            if (code !in 200..299) {
+                                if (code == 429 || code in 500..599) {
+                                    throw java.io.IOException("Direct stream transient HTTP $code")
                                 }
-                                out.flush()
+                                error("Direct stream HTTP $code")
                             }
+                            val cType = resp.header("Content-Type")?.lowercase().orEmpty()
+                            val cDisp = resp.header("Content-Disposition")?.lowercase().orEmpty()
+                            lastCType = cType
+                            lastCDisp = cDisp
+                            if (cType.contains("text/html") || cType.contains("application/json") || cType.contains("dash+xml")) {
+                                error("Direct stream returned non-video Content-Type: $cType")
+                            }
+
+                            val body = resp.body ?: throw java.io.IOException("Direct stream returned empty body")
+                            val rawLen = body.contentLength()
+                            val isPartial = (code == 206 && resumeFrom > 0L)
+                            if (isPartial) {
+                                val cRange = resp.header("Content-Range")
+                                val parsedRange = MediaHttpClient.parseAndValidateResumeContentRange(cRange, resumeFrom)
+                                if (parsedRange == null) {
+                                    partFile.delete()
+                                    totalRead = 0L
+                                    headLen = 0
+                                    throw java.io.IOException("Mismatched HTTP 206 Content-Range '$cRange' for resumeFrom=$resumeFrom")
+                                }
+                                contentLen = when {
+                                    parsedRange.total != null -> parsedRange.total
+                                    rawLen > 0L -> resumeFrom + rawLen
+                                    else -> parsedRange.end + 1L
+                                }
+                            } else {
+                                totalRead = 0L
+                                headLen = 0
+                                contentLen = rawLen
+                            }
+
+                            val buf = ByteArray(64 * 1024)
+                            var lastEmitMs = 0L
+                            val attemptStartMs = System.currentTimeMillis()
+                            val bytesAtAttemptStart = totalRead
+                            body.byteStream().use { inp ->
+                                BufferedOutputStream(FileOutputStream(partFile, isPartial), 64 * 1024).use { out ->
+                                    while (currentCoroutineContext().isActive) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        if (headLen < headBytes.size) {
+                                            val take = minOf(n, headBytes.size - headLen)
+                                            System.arraycopy(buf, 0, headBytes, headLen, take)
+                                            headLen += take
+                                        }
+                                        out.write(buf, 0, n)
+                                        totalRead += n
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmitMs >= 350L) {
+                                            lastEmitMs = now
+                                            val elapsedSec = ((now - attemptStartMs).coerceAtLeast(250L)) / 1000.0
+                                            val deltaBytes = (totalRead - bytesAtAttemptStart).coerceAtLeast(0L)
+                                            val speed = (deltaBytes / elapsedSec).toLong()
+                                            val frac = if (contentLen > 0L) (totalRead.toFloat() / contentLen.toFloat()).coerceIn(0.01f, 0.99f) else 0.5f
+                                            val eta = if (contentLen > totalRead && speed > 0L) (contentLen - totalRead) / speed else -1L
+                                            val stillActive = generationTracker.withCurrentGeneration(clean, effectiveGen) {
+                                                publishProgressState(
+                                                    DownloadProgressState(
+                                                        episodeKey = clean,
+                                                        slug = meta?.slug.orEmpty(),
+                                                        title = meta?.title.orEmpty(),
+                                                        ep = meta?.ep ?: "1",
+                                                        lang = meta?.lang ?: "sub",
+                                                        server = meta?.server ?: "EXT",
+                                                        watchUrl = meta?.watchUrl.orEmpty(),
+                                                        posterUrl = meta?.posterUrl.orEmpty(),
+                                                        status = DownloadStatus.DOWNLOADING,
+                                                        progress = frac,
+                                                        fetchedSegments = (frac * 100f).toInt().coerceIn(1, 99),
+                                                        totalSegments = 100,
+                                                        downloadedBytes = totalRead,
+                                                        totalBytes = contentLen.coerceAtLeast(0L),
+                                                        speedBytesPerSec = speed,
+                                                        etaSeconds = eta,
+                                                        updatedAtMs = now
+                                                    )
+                                                )
+                                                true
+                                            } ?: false
+                                            if (!stillActive) throw CancellationException("Superseded by newer generation")
+                                        }
+                                    }
+                                    out.flush()
+                                }
+                            }
+                            currentCoroutineContext().ensureActive()
+                            if (contentLen > 0L && totalRead < contentLen) {
+                                throw java.io.IOException("Direct stream truncated ($totalRead / $contentLen bytes)")
+                            }
+                            completedTransfer = true
                         }
-                        currentCoroutineContext().ensureActive()
-                        if (contentLen > 0L && totalRead < contentLen) {
-                            throw java.io.IOException("Direct stream truncated ($totalRead / $contentLen bytes)")
-                        }
-                        completedTransfer = true
+                        if (resetAndRetry) continue
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (ioe: java.io.IOException) {
@@ -2674,9 +2714,6 @@ class OfflineDownloadEngine(
                         } else {
                             throw ioe
                         }
-                    } finally {
-                        cancelHandle?.dispose()
-                        runCatching { conn.disconnect() }
                     }
                 }
                 if (!completedTransfer) {

@@ -28,13 +28,23 @@ data class AppReleaseInfo(
 )
 
 object AppUpdater {
+    private fun activeUpdateRepo(): String {
+        return if (BuildConfig.IS_NIGHTLY) {
+            BuildConfig.NIGHTLY_REPO.trim().ifBlank { "ObitoAbyss/Re-Anime-X-Nightly" }
+        } else {
+            BuildConfig.STABLE_REPO.trim().ifBlank { BuildConfig.GITHUB_REPO.trim().ifBlank { "ObitoAbyss/Re-Anime-X" } }
+        }
+    }
+
     private fun releaseApiUrl(includePreReleases: Boolean): String {
         val suffix = if (includePreReleases) "releases?per_page=10" else "releases/latest"
-        val repoId = BuildConfig.GITHUB_REPO_ID.trim()
-        if (repoId.isNotEmpty() && repoId.all { it.isDigit() }) {
-            return "https://api.github.com/repositories/$repoId/$suffix"
+        if (!BuildConfig.IS_NIGHTLY) {
+            val repoId = BuildConfig.GITHUB_REPO_ID.trim()
+            if (repoId.isNotEmpty() && repoId.all { it.isDigit() }) {
+                return "https://api.github.com/repositories/$repoId/$suffix"
+            }
         }
-        val repo = BuildConfig.GITHUB_REPO.trim().ifBlank { "ObitoAbyss/Re-Anime-X" }
+        val repo = activeUpdateRepo()
         return "https://api.github.com/repos/$repo/$suffix"
     }
 

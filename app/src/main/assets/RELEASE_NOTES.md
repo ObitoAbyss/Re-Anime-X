@@ -1,16 +1,15 @@
-# Re:anime X v1.0.3
+## What's New in v1.1.0
 
 ### Features
-- Connected Discord RPC **Exclude List** and **Allow List** directly to Re:ANIME's native live search (`/api/v1/search`) with cover art, format/year/episode details, and one-tap Add/Remove picking.
-- Upgraded the **Batch Download** range picker with tap-and-hold continuous repeat (accelerating) on `−` / `+` buttons plus tap-the-number manual episode range typing.
+- **Re:anime X Nightly Edition:** You can now install **Re:anime X Nightly** side-by-side with Stable (different icon and separate updates) to test upcoming features without risking your main app. Quick download links for both editions are now in **Settings → Updates**.
+- **Upgraded App Lock & Privacy:** Added a dedicated **App Lock & Privacy** menu where you can choose a **Digits PIN** (opens the number pad), a full **Password**, or **Fingerprint / Face Unlock**, set an auto-lock timer, and enable a true **Pitch-Black Recents Screen** to hide your app preview in the Android app switcher.
+- **Live Glass Blur:** Settings, Discord RPC settings, popups, and the floating Edge Pill now feature smooth, real-time glass blur on Android 12+ (with a clean dark fallback on older phones or Battery Saver).
 
 ### Bug Fixes
-- Fixed Auto-PiP stopping after expanding a Picture-in-Picture window and minimizing again by cleanly re-arming `PictureInPictureParams` in `onResume()` and after PiP exit transitions settle.
-- Fixed Discord RPC Exclude/Allow List missing matches across English/Romaji/short titles by matching exact Re:ANIME anime slugs (`anime_id`) with backward-compatible normalized title fallback.
-- Fixed keyboard overlap/clipping globally across Discord RPC settings, Discord Login WebView, Offline Player episode search, App Lock PIN screen, and the Batch Download modal.
+- **Faster, More Reliable Downloads:** Improved download speeds, live speed tracking, multi-audio track saving, and MKV video packing so offline episodes finish cleanly without errors.
+- **Discord Rich Presence:** Fixed custom buttons when links were blank and fixed the live preview so it accurately shows what you're currently watching or browsing.
+- **Smoother Navigation & Popups:** Fixed overlapping screens so App Lock, Update alerts, and Discord login always appear cleanly on top.
 
 ### UI / Polish
-- Removed USB WebView Debugging completely from the app and Settings.
-- Cleaned up public Settings by removing the unused Private Repo Token field in Updates and locking Discord RPC to the default Application ID.
-- Replaced the public Developer menu with a clean **Diagnostics & Logs** page (`Full Debug Mode`, `Live Logs`, `Share .txt`, `Copy`, `Clear`) for easier bug reporting.
-- Added an **App Version** row in `About` with an Android-style 7-tap rapid unlock (500ms window) for hidden Developer Options (`Floating SNAP Pill`, `DevTools`, `Force OkHttp Fallback`, and a one-tap `Hide Dev Options` reset).
+- **Crisp New Vector Icons:** Upgraded both Stable and Nightly app icons to sharp, scalable vector icons.
+- **Refined Sheets & Edge Pill:** Made Settings tabs full edge-to-edge width and smoothed out the floating Edge Pill animation.

@@ -49,7 +49,7 @@ object MediaHttpClient {
 
     const val MAX_REDIRECTS = 5
     private const val CONNECT_TIMEOUT_MS = 20_000L
-    private const val READ_TIMEOUT_MS = 45_000L
+    private const val READ_TIMEOUT_MS = 20_000L
     private const val WRITE_TIMEOUT_MS = 15_000L
     private const val MAX_RETRY_AFTER_MS = 10_000L
 
@@ -68,7 +68,7 @@ object MediaHttpClient {
 
     private val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -127,7 +127,9 @@ object MediaHttpClient {
         val byteRangeStart: Long? = null,
         val byteRangeEnd: Long? = null,
         val isBinaryMedia: Boolean = true,
-        val allowLocalTest: Boolean = false
+        val allowLocalTest: Boolean = false,
+        val callTimeoutMs: Long = 0L,
+        val onBytesRead: ((Long) -> Unit)? = null
     )
 
     sealed class FetchResult {
@@ -378,7 +380,7 @@ object MediaHttpClient {
                 if (!isContentRangeMatching(cr, req.byteRangeStart!!, req.byteRangeEnd!!)) {
                     return FetchResult.ValidationError("Mismatched Content-Range: $cr")
                 }
-                val written = copyStreamChecked(body.byteStream(), dest, expectedRangeLen, maxBytes, expectedExactLen = expectedRangeLen)
+                val written = copyStreamChecked(body.byteStream(), dest, expectedRangeLen, maxBytes, expectedExactLen = expectedRangeLen, onBytesRead = req.onBytesRead)
                 return if (written >= 0L) {
                     FetchResult.Success(written, finalUri, code)
                 } else {
@@ -411,7 +413,8 @@ object MediaHttpClient {
             dest = dest,
             expectedContentLength = declaredLen,
             maxBytes = maxBytes,
-            expectedExactLen = if (declaredLen > 0L) declaredLen else -1L
+            expectedExactLen = if (declaredLen > 0L) declaredLen else -1L,
+            onBytesRead = req.onBytesRead
         )
         return if (written < 0L) {
             runCatching { dest.delete() }
@@ -441,13 +444,22 @@ object MediaHttpClient {
             }
             if (req.byteRangeStart != null && req.byteRangeEnd != null) {
                 rb.header("Range", "bytes=${req.byteRangeStart}-${req.byteRangeEnd}")
+            } else if (req.byteRangeStart != null && req.byteRangeStart > 0L) {
+                rb.header("Range", "bytes=${req.byteRangeStart}-")
             }
             activeHeaders.forEach { (k, v) -> rb.header(k, v) }
 
-            val client = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
+            val baseClient = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
                 sharedClient
             } else {
                 strictDnsClient
+            }
+            val client = if (req.callTimeoutMs > 0L) {
+                baseClient.newBuilder()
+                    .callTimeout(req.callTimeoutMs, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                baseClient
             }
             val call = client.newCall(rb.build())
             var redirected = false
@@ -487,7 +499,8 @@ object MediaHttpClient {
         dest: File,
         expectedContentLength: Long,
         maxBytes: Long,
-        expectedExactLen: Long
+        expectedExactLen: Long,
+        onBytesRead: ((Long) -> Unit)? = null
     ): Long {
         val buf = ByteArray(64 * 1024)
         var total = 0L
@@ -499,6 +512,7 @@ object MediaHttpClient {
                     val n = inp.read(buf)
                     if (n <= 0) break
                     total += n
+                    onBytesRead?.invoke(n.toLong())
                     if (maxBytes > 0L && total > maxBytes) return -1L
                     if (maxBytes <= 0L && total >= nextSpaceCheckAt) {
                         if (!hasEnoughFreeSpace(dest, MIN_FREE_DISK_BYTES)) return -1L
@@ -542,6 +556,58 @@ object MediaHttpClient {
             }
         }
         return written
+    }
+
+    data class ResumeContentRange(
+        val start: Long,
+        val end: Long,
+        val total: Long?
+    )
+
+    /**
+     * Validates an HTTP 206 `Content-Range` header for an open-ended resume request (`Range: bytes=<expectedStart>-`).
+     * Requires `start == expectedStart`, `end >= start`, and when total length is present, `total > end`.
+     */
+    internal fun parseAndValidateResumeContentRange(header: String?, expectedStart: Long): ResumeContentRange? {
+        if (header.isNullOrBlank() || expectedStart < 0L) return null
+        val m = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE).matchEntire(header.trim()) ?: return null
+        val start = m.groupValues[1].toLongOrNull() ?: return null
+        val end = m.groupValues[2].toLongOrNull() ?: return null
+        if (start != expectedStart || end < start) return null
+        val totalStr = m.groupValues[3]
+        val total = if (totalStr == "*") {
+            null
+        } else {
+            val t = totalStr.toLongOrNull() ?: return null
+            if (t <= end) return null
+            t
+        }
+        return ResumeContentRange(start = start, end = end, total = total)
+    }
+
+    /**
+     * Opens a direct media stream using the shared validated OkHttp transport with manual bounded redirects,
+     * DNS IP restriction checks, optional open-ended `Range: bytes=<resumeFrom>-`, and immediate `Call.cancel()`
+     * on coroutine cancellation.
+     */
+    internal suspend fun <T> openDirectStream(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        resumeFrom: Long = 0L,
+        allowLocalTest: Boolean = false,
+        block: suspend (Response, URI) -> T
+    ): T {
+        currentCoroutineContext().ensureActive()
+        val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
+        val req = HttpRequest(
+            url = initialUri.toString(),
+            headers = headers,
+            byteRangeStart = if (resumeFrom > 0L) resumeFrom else null,
+            byteRangeEnd = null,
+            isBinaryMedia = true,
+            allowLocalTest = allowLocalTest
+        )
+        return openFollowingRedirects(req, initialUri, block)
     }
 
     private fun isContentRangeMatching(header: String?, reqStart: Long, reqEnd: Long): Boolean {

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.webp" alt="Re:anime X" width="92" height="92" />
+<img src="art/ic_launcher_stable.svg" alt="Re:anime X" width="92" height="92" />
 
 <h1>RE:ANIME X</h1>
 
@@ -8,12 +8,13 @@
 Watch smoothly, download and export full episodes for offline viewing, float videos with working subtitles, and stay synced with your account.</p>
 
 <p>
-<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-LATEST%20APK-4D7C0F?style=flat&logo=android&logoColor=84CC16&labelColor=161B22" alt="Download Latest APK" width="220" /></a>
+<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-STABLE%20APK-4D7C0F?style=flat&logo=android&logoColor=84CC16&labelColor=161B22" alt="Download Stable APK" width="210" /></a>&nbsp;&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X-Nightly/releases/latest"><img src="https://img.shields.io/badge/DOWNLOAD-NIGHTLY%20APK-7C3AED?style=flat&logo=android&logoColor=C4B5FD&labelColor=161B22" alt="Download Nightly APK" width="215" /></a>
 </p>
 
 <p>
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=84CC16&label=Stable&labelColor=161B22&color=4D7C0F" alt="Latest Stable Release" /></a>&nbsp;
-<a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X?include_prereleases&style=flat&logo=github&logoColor=F59E0B&label=Beta&labelColor=161B22&color=D97706" alt="Latest Beta Release" /></a>&nbsp;
+<a href="https://github.com/ObitoAbyss/Re-Anime-X-Nightly/releases/latest"><img src="https://img.shields.io/github/v/release/ObitoAbyss/Re-Anime-X-Nightly?include_prereleases&style=flat&logo=github&logoColor=C4B5FD&label=Nightly&labelColor=161B22&color=7C3AED" alt="Latest Nightly Release" /></a>&nbsp;
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/releases"><img src="https://img.shields.io/github/downloads/ObitoAbyss/Re-Anime-X/total?style=flat&logo=github&logoColor=38BDF8&label=Downloads&labelColor=161B22&color=0284C7" alt="Total Downloads" /></a>&nbsp;
 <a href="https://github.com/ObitoAbyss/Re-Anime-X/stargazers"><img src="https://img.shields.io/github/stars/ObitoAbyss/Re-Anime-X?style=flat&logo=github&logoColor=F59E0B&label=Stars&labelColor=161B22&color=D97706" alt="GitHub Stars" /></a>&nbsp;
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-7C3AED?style=flat&logo=gnu&logoColor=A78BFA&labelColor=161B22" alt="GPL-3.0 License" /></a>
@@ -35,28 +36,16 @@ Watch smoothly, download and export full episodes for offline viewing, float vid
 <div align="center">
 <table>
 <tr>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/watch_player.webp" width="195" alt="Watch Page & Player" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/offline_downloads.webp" width="195" alt="Offline Downloads" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/offline_player.webp" width="195" alt="Offline Player" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/settings_saved.webp" width="195" alt="Saved Library & Helper" /></td>
+<td align="center"><img src="art/screenshots/watch_player.webp" width="195" alt="Watch Page &amp; Player" /><br/><sub><b>Watch Page &amp; Player</b></sub></td>
+<td align="center"><img src="art/screenshots/offline_downloads.webp" width="195" alt="Offline Downloads" /><br/><sub><b>Offline Downloads</b></sub></td>
+<td align="center"><img src="art/screenshots/offline_player.webp" width="195" alt="Offline Player" /><br/><sub><b>Offline Player</b></sub></td>
+<td align="center"><img src="art/screenshots/settings_saved.webp" width="195" alt="Saved Library &amp; Helper" /><br/><sub><b>Saved Library &amp; Helper</b></sub></td>
 </tr>
 <tr>
-<td width="25%" align="center"><sub><b>  Watch Page & Player  </b></sub></td>
-<td width="25%" align="center"><sub><b>  Offline Downloads  </b></sub></td>
-<td width="25%" align="center"><sub><b>   Offline Player   </b></sub></td>
-<td width="25%" align="center"><sub><b>Saved Library & Helper</b></sub></td>
-</tr>
-<tr>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/settings_player.webp" width="195" alt="Player & FastStream" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/settings_app.webp" width="195" alt="App, Privacy & Domains" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/discord_rpc_customize.webp" width="195" alt="Discord RPC Preview" /></td>
-<td width="25%" valign="middle" align="center"><img src="art/screenshots/discord_rpc_privacy.webp" width="195" alt="Discord RPC Privacy" /></td>
-</tr>
-<tr>
-<td width="25%" align="center"><sub><b>  Player & FastStream  </b></sub></td>
-<td width="25%" align="center"><sub><b>App, Privacy & Domains</b></sub></td>
-<td width="25%" align="center"><sub><b>  Discord RPC Preview  </b></sub></td>
-<td width="25%" align="center"><sub><b>  Discord RPC Privacy  </b></sub></td>
+<td align="center"><img src="art/screenshots/settings_player.webp" width="195" alt="Player &amp; FastStream" /><br/><sub><b>Player &amp; FastStream</b></sub></td>
+<td align="center"><img src="art/screenshots/settings_app.webp" width="195" alt="App, Privacy &amp; Domains" /><br/><sub><b>App, Privacy &amp; Domains</b></sub></td>
+<td align="center"><img src="art/screenshots/discord_rpc_customize.webp" width="195" alt="Discord RPC Preview" /><br/><sub><b>Discord RPC Preview</b></sub></td>
+<td align="center"><img src="art/screenshots/discord_rpc_privacy.webp" width="195" alt="Discord RPC Privacy" /><br/><sub><b>Discord RPC Privacy</b></sub></td>
 </tr>
 </table>
 </div>
