@@ -327,8 +327,6 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## Re:anime X Nightly v${VERSION_NAME}"
-            echo ""
             echo "> **Side-by-Side Nightly Build:** Installs as **Re:anime X Nightly** (\`com.obitoabyss.reanimex.nightly\`) without replacing your Stable app."
             echo ""
             if [ -n "$EXTRA_NOTE" ]; then
