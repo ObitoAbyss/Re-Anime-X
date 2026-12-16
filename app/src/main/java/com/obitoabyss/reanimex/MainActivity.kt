@@ -2130,7 +2130,7 @@ class MainActivity : FragmentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(ObsidianBg)
-                .then(if (isFullscreenVideo || isInPipMode) Modifier else Modifier.statusBarsPadding())
+                .then(if (isFullscreenVideo || isInPipMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
         ) {
             val density = LocalDensity.current
             val containerWidthPx = with(density) { maxWidth.toPx() }
