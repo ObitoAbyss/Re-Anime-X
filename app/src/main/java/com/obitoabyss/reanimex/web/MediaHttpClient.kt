@@ -68,7 +68,7 @@ object MediaHttpClient {
 
     private val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_1_1))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -389,7 +389,7 @@ object MediaHttpClient {
                 }
             } else if (code == 200) {
                 // Server ignored Range and sent full representation: extract ONLY [start..end]
-                val sliced = sliceStreamRange(body.byteStream(), dest, req.byteRangeStart!!, expectedRangeLen)
+                val sliced = sliceStreamRange(body.byteStream(), dest, req.byteRangeStart!!, expectedRangeLen, req.onBytesRead)
                 return if (sliced == expectedRangeLen) {
                     FetchResult.Success(sliced, finalUri, code)
                 } else {
@@ -531,7 +531,8 @@ object MediaHttpClient {
         input: InputStream,
         dest: File,
         startOffset: Long,
-        length: Long
+        length: Long,
+        onBytesRead: ((Long) -> Unit)? = null
     ): Long {
         val buf = ByteArray(64 * 1024)
         var skipped = 0L
@@ -543,6 +544,7 @@ object MediaHttpClient {
                 val n = inp.read(buf, 0, toSkip)
                 if (n <= 0) return -1L
                 skipped += n
+                onBytesRead?.invoke(n.toLong())
             }
             FileOutputStream(dest).use { out ->
                 while (written < length) {
@@ -552,6 +554,7 @@ object MediaHttpClient {
                     if (n <= 0) break
                     out.write(buf, 0, n)
                     written += n
+                    onBytesRead?.invoke(n.toLong())
                 }
             }
         }

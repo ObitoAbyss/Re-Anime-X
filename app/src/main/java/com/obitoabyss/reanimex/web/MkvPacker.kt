@@ -310,10 +310,17 @@ object MkvPacker {
                         val track = parsedSubs[t]
                         while (subIndices[t] < track.cues.size && track.cues[subIndices[t]].startMs <= upToMs) {
                             val cue = track.cues[subIndices[t]++]
-                            val rel = cue.startMs - clusterStartMs
-                            if (rel in -32768L..32767L) {
-                                writeBlockGroup(clusterBuf, baseSubTrack + t, rel.toInt(), cue.durationMs.coerceAtLeast(100L), cue.payload)
+                            val safeCueStart = cue.startMs.coerceAtLeast(0L)
+                            if (!clusterInitialized) {
+                                startCluster(safeCueStart, recordCue = true)
                             }
+                            var rel = safeCueStart - clusterStartMs
+                            if (rel !in -32768L..32767L) {
+                                flushCluster()
+                                startCluster(safeCueStart, recordCue = false)
+                                rel = safeCueStart - clusterStartMs
+                            }
+                            writeBlockGroup(clusterBuf, baseSubTrack + t, rel.toInt(), cue.durationMs.coerceAtLeast(100L), cue.payload)
                         }
                     }
                 }
