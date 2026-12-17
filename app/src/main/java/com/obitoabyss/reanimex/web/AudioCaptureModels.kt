@@ -725,6 +725,7 @@ object AudioCaptureUtils {
      * cleans up the temp file and returns `false` on any error while leaving any previous [dest] intact.
      */
     fun writeJsonAtomically(dest: File, jsonText: String): Boolean {
+        if (dest.exists() && dest.isDirectory) return false
         val parent = dest.parentFile ?: return false
         if (!parent.exists() && !parent.mkdirs()) return false
         if (!parent.isDirectory) return false
@@ -742,8 +743,14 @@ object AudioCaptureUtils {
                 renameMethod.invoke(null, tmp.absolutePath, dest.absolutePath)
                 true
             } catch (_: ClassNotFoundException) {
-                // Non-Android JVM (e.g. Linux host unit tests): File.renameTo invokes POSIX rename(2)
-                tmp.renameTo(dest)
+                moveAtomicHost(tmp, dest)
+            } catch (ite: java.lang.reflect.InvocationTargetException) {
+                val msg = ite.cause?.message.orEmpty()
+                if (msg.contains("not mocked", ignoreCase = true) || ite.cause is RuntimeException && msg.contains("Stub", ignoreCase = true)) {
+                    moveAtomicHost(tmp, dest)
+                } else {
+                    throw (ite.cause ?: ite)
+                }
             }
             if (!osRenamed || !dest.exists() || !dest.isFile) {
                 false
@@ -757,6 +764,32 @@ object AudioCaptureUtils {
             if (!committed) {
                 runCatching { if (tmp.exists()) tmp.delete() }
             }
+        }
+    }
+
+    private fun moveAtomicHost(src: File, dest: File): Boolean {
+        if (dest.exists() && dest.isDirectory) return false
+        return try {
+            java.nio.file.Files.move(
+                src.toPath(),
+                dest.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+            true
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            try {
+                java.nio.file.Files.move(
+                    src.toPath(),
+                    dest.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 

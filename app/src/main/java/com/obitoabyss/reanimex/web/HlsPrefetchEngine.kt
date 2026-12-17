@@ -33,8 +33,11 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.Inflater
 
 data class CachedSegmentMeta(
     val key: String,
@@ -880,7 +883,10 @@ class HlsPrefetchEngine(
                 val u = rawUrl.trim()
                 if (!u.startsWith("http")) continue
                 val cleanName = u.substringBefore("?").substringAfterLast("/").replace(Regex("""[^A-Za-z0-9._-]"""), "_")
-                if (!cleanName.endsWith(".ttf", ignoreCase = true) && !cleanName.endsWith(".otf", ignoreCase = true)) continue
+                val lowerClean = cleanName.lowercase(Locale.US)
+                if (!lowerClean.endsWith(".ttf") && !lowerClean.endsWith(".otf") &&
+                    !lowerClean.endsWith(".woff") && !lowerClean.endsWith(".woff2")
+                ) continue
                 val dest = File(targetDir, cleanName)
                 if (dest.exists() && dest.length() > 1_024L) continue
                 runCatching {
@@ -895,6 +901,11 @@ class HlsPrefetchEngine(
                         if (conn.responseCode in 200..299) {
                             conn.inputStream.use { inp -> dest.outputStream().use { out -> inp.copyTo(out) } }
                             logger.log("HLS", "Cached episode ASS font: ${dest.name} (${dest.length() / 1024} KB)")
+                            if (lowerClean.endsWith(".woff")) {
+                                unpackWoff1ToSfnt(dest)?.let { unpacked ->
+                                    logger.log("HLS", "Unpacked WOFF1 font for libass: ${unpacked.name} (${unpacked.length() / 1024} KB)")
+                                }
+                            }
                         }
                     } finally {
                         conn.disconnect()
@@ -902,6 +913,100 @@ class HlsPrefetchEngine(
                 }
             }
         }
+    }
+
+    /** Unpacks a WOFF 1.0 (`wOFF`) container into raw SFNT (`.ttf`/`.otf`) so libass renders it natively. */
+    private fun unpackWoff1ToSfnt(woffFile: File): File? {
+        if (!woffFile.exists() || woffFile.length() < 44L || woffFile.length() > 12L * 1024L * 1024L) return null
+        val bytes = runCatching { woffFile.readBytes() }.getOrNull() ?: return null
+        if (bytes.size < 44) return null
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        if (bb.int != 0x774F4646) return null // "wOFF"
+        val flavor = bb.int
+        bb.int // totalLength
+        val numTables = bb.short.toInt() and 0xFFFF
+        bb.short // reserved
+        val totalSfntSize = bb.int.toLong() and 0xFFFFFFFFL
+        if (numTables <= 0 || numTables > 128 || totalSfntSize !in 16L..(16L * 1024L * 1024L)) return null
+        if (44 + numTables * 20 > bytes.size) return null
+
+        data class WoffEntry(val tag: Int, val offset: Int, val compLen: Int, val origLen: Int, val origChecksum: Int)
+        val entries = ArrayList<WoffEntry>(numTables)
+        for (i in 0 until numTables) {
+            val tag = bb.int
+            val off = bb.int
+            val cLen = bb.int
+            val oLen = bb.int
+            val chk = bb.int
+            if (off < 44 || cLen <= 0 || oLen <= 0 || oLen > 12 * 1024 * 1024 || off.toLong() + cLen.toLong() > bytes.size) return null
+            entries.add(WoffEntry(tag, off, cLen, oLen, chk))
+        }
+
+        val sfntHeaderSize = 12 + numTables * 16
+        val out = java.io.ByteArrayOutputStream(totalSfntSize.toInt().coerceAtLeast(sfntHeaderSize))
+        val hdr = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
+        val entrySelector = 31 - Integer.numberOfLeadingZeros(numTables)
+        val searchRange = (1 shl entrySelector) * 16
+        val rangeShift = numTables * 16 - searchRange
+        hdr.putInt(flavor)
+        hdr.putShort(numTables.toShort())
+        hdr.putShort(searchRange.toShort())
+        hdr.putShort(entrySelector.toShort())
+        hdr.putShort(rangeShift.toShort())
+        out.write(hdr.array())
+
+        val tableDataChunks = ArrayList<ByteArray>(numTables)
+        var curOffset = sfntHeaderSize
+        val dirBuf = ByteBuffer.allocate(numTables * 16).order(ByteOrder.BIG_ENDIAN)
+        for (e in entries) {
+            val rawTable = if (e.compLen < e.origLen) {
+                val inflater = Inflater()
+                try {
+                    inflater.setInput(bytes, e.offset, e.compLen)
+                    val dst = ByteArray(e.origLen)
+                    if (inflater.inflate(dst) != e.origLen) return null
+                    dst
+                } finally {
+                    inflater.end()
+                }
+            } else {
+                bytes.copyOfRange(e.offset, e.offset + e.origLen)
+            }
+            tableDataChunks.add(rawTable)
+            dirBuf.putInt(e.tag)
+            dirBuf.putInt(e.origChecksum)
+            dirBuf.putInt(curOffset)
+            dirBuf.putInt(e.origLen)
+            curOffset += (e.origLen + 3) and 3.inv()
+        }
+        out.write(dirBuf.array())
+        val pad = ByteArray(3)
+        for (chunk in tableDataChunks) {
+            out.write(chunk)
+            val rem = chunk.size and 3
+            if (rem != 0) out.write(pad, 0, 4 - rem)
+        }
+
+        val outExt = if (flavor == 0x4F54544F) "otf" else "ttf"
+        val outFile = File(woffFile.parentFile, "${woffFile.nameWithoutExtension}.$outExt")
+        outFile.writeBytes(out.toByteArray())
+        return outFile
+    }
+
+    private fun isPgsSupBytes(url: String, rawBytes: ByteArray): Boolean =
+        url.substringBefore("?").endsWith(".sup", ignoreCase = true) &&
+            rawBytes.size >= 2 &&
+            rawBytes[0] == 'P'.code.toByte() &&
+            rawBytes[1] == 'G'.code.toByte()
+
+    private fun savePgsSupFiles(cleanKey: String, epHash: String, subSuffix: String, rawBytes: ByteArray): String {
+        val fn = "ep_${epHash}_sub_${subSuffix}.sup"
+        File(metadataDir, fn).writeBytes(rawBytes)
+        runCatching {
+            val epSubDir = File(offlineEngine.episodeDirFor(cleanKey), "subs").apply { mkdirs() }
+            File(epSubDir, "sub_${subSuffix}.sup").writeBytes(rawBytes)
+        }
+        return fn
     }
 
     fun saveEpisodeStreamExtras(
@@ -962,7 +1067,11 @@ class HlsPrefetchEngine(
                         async<Pair<String, String>?>(Dispatchers.IO) {
                             try {
                                 val rawBytes = downloadBytes(u, headers) ?: return@async null
-                                if (rawBytes.size < 16 || rawBytes.size > 6 * 1024 * 1024) return@async null
+                                if (rawBytes.size < 16 || rawBytes.size > 24 * 1024 * 1024) return@async null
+                                if (isPgsSupBytes(u, rawBytes)) {
+                                    return@async Pair(lbl, savePgsSupFiles(cleanKey, epHash, i.toString(), rawBytes))
+                                }
+                                if (rawBytes.size > 6 * 1024 * 1024) return@async null
                                 val text = String(rawBytes, Charsets.UTF_8).replace("\uFEFF", "")
                                 if (text.contains("#xywh=", ignoreCase = true)) return@async null
                                 val isAss = text.contains("[Events]", ignoreCase = true) || text.contains("Dialogue:", ignoreCase = true)
@@ -1033,7 +1142,7 @@ class HlsPrefetchEngine(
         val cleanKey = episodeKey.trim()
         if (cleanKey.isBlank()) return null
         val epHash = cacheKey(cleanKey)
-        return listOf("ass", "vtt", "srt")
+        return listOf("ass", "vtt", "srt", "sup")
             .map { ext -> File(metadataDir, "ep_${epHash}_subs.$ext") }
             .firstOrNull { it.exists() && it.length() > 12L }
     }
@@ -1082,7 +1191,7 @@ class HlsPrefetchEngine(
                 val epHash = cacheKey(cleanKey)
                 val urlHash = cacheKey(cleanUrl.substringBefore("?")).take(10)
                 // Skip if this exact subtitle URL was already saved for this episode
-                val existingFile = listOf("ass", "vtt", "srt")
+                val existingFile = listOf("ass", "vtt", "srt", "sup")
                     .map { ext -> File(metadataDir, "ep_${epHash}_sub_${urlHash}.$ext") }
                     .firstOrNull { it.exists() && it.length() > 20L }
                 if (existingFile != null) return@launch
@@ -1090,7 +1199,30 @@ class HlsPrefetchEngine(
                 val headers = mutableMapOf<String, String>()
                 if (!referer.isNullOrBlank()) headers["Referer"] = referer
                 val rawBytes = downloadBytes(cleanUrl, headers) ?: return@launch
-                if (rawBytes.size < 16 || rawBytes.size > 4 * 1024 * 1024) return@launch
+                if (rawBytes.size < 16 || rawBytes.size > 24 * 1024 * 1024) return@launch
+                if (isPgsSupBytes(cleanUrl, rawBytes)) {
+                    val fn = savePgsSupFiles(cleanKey, epHash, urlHash, rawBytes)
+                    synchronized(subManifestLock) {
+                        val manifestFile = File(metadataDir, "ep_${epHash}_subs_manifest.json")
+                        val arr = if (manifestFile.exists() && manifestFile.length() > 2L) {
+                            runCatching { JSONArray(manifestFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONArray())
+                        } else JSONArray()
+                        var exists = false
+                        for (i in 0 until arr.length()) {
+                            if (arr.optJSONObject(i)?.optString("file") == fn) { exists = true; break }
+                        }
+                        if (!exists) {
+                            arr.put(JSONObject().apply {
+                                put("label", "PGS (SUP)")
+                                put("file", fn)
+                            })
+                            manifestFile.writeText(arr.toString(), Charsets.UTF_8)
+                        }
+                    }
+                    logger.log("HLS", "Cached raw PGS subtitle (.sup, ${rawBytes.size / 1024} KB) for $cleanKey")
+                    return@launch
+                }
+                if (rawBytes.size > 4 * 1024 * 1024) return@launch
                 val text = String(rawBytes, Charsets.UTF_8).replace("\uFEFF", "")
                 if (text.contains("#xywh=", ignoreCase = true)) return@launch
                 val isAss = text.contains("[Events]", ignoreCase = true) || text.contains("Dialogue:", ignoreCase = true)
@@ -2332,13 +2464,16 @@ class HlsPrefetchEngine(
             }.ifEmpty { details.subtitles.take(1) }
             else -> details.subtitles
         }
-        val subs = filteredSubs.map {
-            MkvPacker.SubtitleInput(
-                label = it.label,
-                file = it.file,
-                isAss = it.file.extension.equals("ass", ignoreCase = true)
-            )
-        }
+        // MkvPacker natively muxes text subtitles (.ass/.vtt/.srt); PGS .sup tracks stay in subs/ + subs_manifest.json for libmpv sidecar loading.
+        val subs = filteredSubs
+            .filterNot { it.file.extension.equals("sup", ignoreCase = true) }
+            .map {
+                MkvPacker.SubtitleInput(
+                    label = it.label,
+                    file = it.file,
+                    isAss = it.file.extension.equals("ass", ignoreCase = true)
+                )
+            }
         var resolvedIntroStart = details.introStartSec ?: -1.0
         var resolvedIntroEnd = details.introEndSec ?: -1.0
         var resolvedOutroStart = details.outroStartSec ?: -1.0
@@ -2538,22 +2673,25 @@ class HlsPrefetchEngine(
         val epFontsDir = File(epDir, "fonts")
         val extMpvFontsDir = File(appContext.filesDir, "mpv/fonts")
         val fontAttachments = runCatching {
-            val epFonts = epFontsDir.listFiles()
-                ?.filter { f ->
-                    f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) &&
-                        (f.extension.equals("ttf", ignoreCase = true) || f.extension.equals("otf", ignoreCase = true))
-                }
-                .orEmpty()
+            val isSupportedFont = { f: File ->
+                f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) && (
+                    f.extension.equals("ttf", ignoreCase = true) ||
+                        f.extension.equals("otf", ignoreCase = true) ||
+                        f.extension.equals("woff", ignoreCase = true) ||
+                        f.extension.equals("woff2", ignoreCase = true)
+                    )
+            }
+            val epFonts = epFontsDir.listFiles()?.filter(isSupportedFont).orEmpty()
             val sourceFiles = epFonts.ifEmpty {
-                extMpvFontsDir.listFiles()
-                    ?.filter { f ->
-                        f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) &&
-                            (f.extension.equals("ttf", ignoreCase = true) || f.extension.equals("otf", ignoreCase = true))
-                    }
-                    .orEmpty()
+                extMpvFontsDir.listFiles()?.filter(isSupportedFont).orEmpty()
             }
             sourceFiles.map { f ->
-                val mime = if (f.extension.equals("otf", ignoreCase = true)) "application/vnd.ms-opentype" else "application/x-truetype-font"
+                val mime = when (f.extension.lowercase(Locale.US)) {
+                    "otf" -> "application/vnd.ms-opentype"
+                    "woff" -> "font/woff"
+                    "woff2" -> "font/woff2"
+                    else -> "application/x-truetype-font"
+                }
                 MkvPacker.AttachmentInput(f.name, mime, f)
             }
         }.getOrDefault(emptyList())

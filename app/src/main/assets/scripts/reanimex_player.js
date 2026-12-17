@@ -78,7 +78,7 @@
         window.fetch = function(input, init) {
           try {
             const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
-            if (/\.(vtt|ass|srt)(\?|#|$)/i.test(reqUrl) && !/thumb|sprite|storyboard/i.test(reqUrl)) {
+            if (/\.(vtt|ass|srt|sup)(\?|#|$)/i.test(reqUrl) && !/thumb|sprite|storyboard/i.test(reqUrl)) {
               const absSub = new URL(reqUrl, location.href).href;
               if (window.top && window.top !== window) {
                 window.top.postMessage({ type: 'REANIMEX_SUBTITLE_URL', url: absSub, referer: location.href }, '*');
@@ -101,7 +101,7 @@
                 res.clone().text().then((body) => {
                   rec.preview = String(body || '').slice(0, 260);
                   // Sniff ALL subtitle tracks + intro/outro {start, end} from stream source JSON
-                  if (/json/i.test(ct) && body && (body.includes('"tracks"') || body.includes('"subtitles"') || body.includes('"intro"'))) {
+                  if (/json/i.test(ct) && body && (body.includes('"tracks"') || body.includes('"subtitles"') || body.includes('"intro"') || body.includes('"available_fonts"'))) {
                     try {
                       const j = JSON.parse(body);
                       const root = (j && (j.data || j)) || null;
@@ -119,12 +119,18 @@
                         const introEnd = introObj && Number.isFinite(Number(introObj.end)) ? Number(introObj.end) : -1;
                         const outroStart = outroObj && Number.isFinite(Number(outroObj.start)) ? Number(outroObj.start) : -1;
                         const outroEnd = outroObj && Number.isFinite(Number(outroObj.end)) ? Number(outroObj.end) : -1;
-                        const rawFonts = Array.isArray(root.fonts) ? root.fonts : (Array.isArray(data && data.fonts) ? data.fonts : []);
+                        const rawFonts = Array.isArray(root.available_fonts) ? root.available_fonts
+                          : (Array.isArray(root.fonts) ? root.fonts : (Array.isArray(j && j.fonts) ? j.fonts : []));
                         const fontUrls = [];
                         for (const f of rawFonts) {
                           const fu = typeof f === 'string' ? f : (f && (f.url || f.file || f.src));
-                          if (typeof fu === 'string' && /^https?:\/\//i.test(fu) && /\.(ttf|otf)(\?|$)/i.test(fu) && !fontUrls.includes(fu)) {
-                            fontUrls.push(fu);
+                          if (typeof fu === 'string') {
+                            try {
+                              const absFont = new URL(fu, location.href).href;
+                              if (/^https?:\/\//i.test(absFont) && /\.(ttf|otf|woff2?)(\?|$)/i.test(absFont) && !fontUrls.includes(absFont)) {
+                                fontUrls.push(absFont);
+                              }
+                            } catch (_) {}
                           }
                         }
                         if (captionTracks.length || fontUrls.length || introStart >= 0 || outroStart >= 0) {
@@ -404,7 +410,7 @@
               const kindStr = String(item.kind || item.type || item.label || '').toLowerCase();
               if (rawUrl && /^https?:\/\//i.test(rawUrl) &&
                   !/thumb|sprite|storyboard|\.bif(\?|$)/i.test(kindStr + ' ' + rawUrl) &&
-                  (/\.(ass|vtt|srt)(\?|$)/i.test(rawUrl) || /\/subtitles?\//i.test(rawUrl) || /caption|subtitle/i.test(kindStr))) {
+                  (/\.(ass|vtt|srt|sup)(\?|$)/i.test(rawUrl) || /\/subtitles?\//i.test(rawUrl) || /caption|subtitle/i.test(kindStr))) {
                 if (!seenUrls.has(rawUrl)) {
                   seenUrls.add(rawUrl);
                   const lbl = String(item.label || item.name || item.lang || item.language || ('Subtitles ' + (out.length + 1))).trim().slice(0, 40);
@@ -476,12 +482,12 @@
         const parsed = origJsonParse.apply(this, arguments);
         try {
           if (typeof text === 'string' && text.length > 20 &&
-              (text.includes('.ass') || text.includes('.vtt') || text.includes('.srt') || text.includes('/subtitles') || text.includes('"tracks"') || text.includes('"subtitles"') || text.includes('"intro"') || text.includes('"outro"') || text.includes('"opening"') || text.includes('"ending"') || text.includes('"skipTimes"') || text.includes('"timestamps"') || text.includes('"chapters"') || text.includes('"highlights"'))) {
+              (text.includes('.ass') || text.includes('.vtt') || text.includes('.srt') || text.includes('.sup') || text.includes('.woff') || text.includes('/subtitles') || text.includes('"tracks"') || text.includes('"subtitles"') || text.includes('"available_fonts"') || text.includes('"intro"') || text.includes('"outro"') || text.includes('"opening"') || text.includes('"ending"') || text.includes('"skipTimes"') || text.includes('"timestamps"') || text.includes('"chapters"') || text.includes('"highlights"'))) {
             const out = [];
             const seenUrls = new Set();
             const meta = { introStart: -1, introEnd: -1, outroStart: -1, outroEnd: -1 };
             collectSubsFromObj(parsed, 0, out, seenUrls, meta);
-            const fontMatches = text.match(/https?:\/\/[^"'\s<>]+?\.(?:ttf|otf)(?:\?[^"'\s<>]*)?/gi) || [];
+            const fontMatches = text.match(/https?:\/\/[^"'\s<>]+?\.(?:ttf|otf|woff2?)(?:\?[^"'\s<>]*)?/gi) || [];
             const fontUrls = Array.from(new Set(fontMatches)).slice(0, 16);
             if (out.length > 0 || fontUrls.length > 0 || meta.introStart >= 0 || meta.outroStart >= 0) {
               const sig = out.map(x => x.url).join('|') + '#' + fontUrls.join('|') + '#' + meta.introStart + ':' + meta.outroStart;
@@ -786,7 +792,7 @@
       }
       if (d.type === 'REANIMEX_HLS_PREFETCH' && Array.isArray(d.urls) && d.urls.length) {
         const epKey = String(d.episodeKey || getWatchEpisodeKey() || '');
-        if (!sendOriginScopedBridge('prefetchHls', {
+        if (!sendOriginScopedBridge('prefetchHls', Object.assign({
           urls: d.urls,
           durations: Array.isArray(d.durations) ? d.durations : [],
           referer: String(d.referer || ''),
@@ -797,8 +803,9 @@
           keyUrl: String(d.keyUrl || ''),
           keyIvHex: String(d.keyIvHex || ''),
           mediaSequence: Number(d.mediaSequence || 0),
-          hasDiscontinuity: Boolean(d.hasDiscontinuity)
-        })) {
+          hasDiscontinuity: Boolean(d.hasDiscontinuity),
+          segmentsMeta: Array.isArray(d.segmentsMeta) ? d.segmentsMeta : null
+        }, (typeof d.expectsSeparateAudio === 'boolean') ? { expectsSeparateAudio: d.expectsSeparateAudio } : {}))) {
           try {
             window.ReAnimeXNative?.prefetchHlsUrlsEx?.(
               JSON.stringify(d.urls),
@@ -2401,7 +2408,7 @@
         });
 
         backdrop.addEventListener('click', (ev) => {
-          if (ev.target === backdrop) stopStepHold(); backdrop.remove();
+          if (ev.target === backdrop) { stopStepHold(); backdrop.remove(); }
         });
         let rawBq = (localStorage.getItem('reanimex_dl_quality') || 'auto').toLowerCase();
         let batchQual = (rawBq !== 'auto' && /^\d+$/.test(rawBq)) ? (rawBq + 'p') : rawBq;
@@ -3913,12 +3920,15 @@
             keyUrl,
             keyIvHex,
             mediaSequence,
-            hasDiscontinuity
+            hasDiscontinuity,
+            segmentsMeta,
+            expectsSeparateAudio
           }, '*');
         } else if (!sendOriginScopedBridge('prefetchHls', {
           urls, durations: durs, referer: window.location.href,
           episodeKey: episodeKeyOverride || '', startIndex: startIdx, forceFull: Boolean(forceFull),
-          isAudioTrack, keyUrl, keyIvHex, mediaSequence, hasDiscontinuity
+          isAudioTrack, keyUrl, keyIvHex, mediaSequence, hasDiscontinuity,
+          segmentsMeta, expectsSeparateAudio
         })) {
           window.ReAnimeXNative?.prefetchHlsUrlsEx?.(
             JSON.stringify(urls), JSON.stringify(durs), window.location.href,
@@ -4487,7 +4497,8 @@
 
               // Never block primary audio queuing behind the extra-audio ACK round-trip
               if (!isHarvestingExtraAudio) {
-                sendFragmentsToKotlin(details, false);
+                const wantFullPrimaryAudio = Boolean(baseCfg.isBackgroundDownloadOnly || baseCfg.preloadMode === 'full');
+                sendFragmentsToKotlin(details, wantFullPrimaryAudio);
               }
 
               emitCapturedAudioManifest(matchedRec, details, '').then((ack) => {
@@ -4835,7 +4846,7 @@
             if (!u || !/^https?:\/\//i.test(u)) return;
             const lbl = String(rawLabel || '').replace(/<[^>]*>/g, '').trim().slice(0, 40);
             if (/thumb|sprite|storyboard|\.bif(\?|$)/i.test(u + ' ' + lbl)) return;
-            if (!(/\.(ass|vtt|srt)(\?|$)/i.test(u) || /\/subtitles?\//i.test(u))) return;
+            if (!(/\.(ass|vtt|srt|sup)(\?|$)/i.test(u) || /\/subtitles?\//i.test(u))) return;
             if (seen.has(u)) return;
             seen.add(u);
             out.push({ url: u, label: lbl || ('Subtitles ' + (out.length + 1)) });

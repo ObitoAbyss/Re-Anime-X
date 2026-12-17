@@ -1064,9 +1064,10 @@ class ReAnimeWebController(
                     }
                 }
                 "saveEpisodeStreamExtras" -> {
+                    val extrasEpKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val extrasReferer = obj.optString("referer").ifBlank { null }
                     hlsPrefetchEngine.saveEpisodeStreamExtras(
-                        episodeKey = resolveEpisodeKey(obj.optString("episodeKey")),
+                        episodeKey = extrasEpKey,
                         tracksArray = obj.optJSONArray("tracks"),
                         introStart = obj.optDouble("introStart", -1.0),
                         introEnd = obj.optDouble("introEnd", -1.0),
@@ -1082,7 +1083,7 @@ class ReAnimeWebController(
                             if (u.startsWith("http", ignoreCase = true)) fontList.add(u)
                         }
                         if (fontList.isNotEmpty()) {
-                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer)
+                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer, extrasEpKey)
                         }
                     }
                 }
@@ -1267,14 +1268,20 @@ class ReAnimeWebController(
                 return serveOfflineLocalAsset(uri, path)
             }
 
-            // Passively capture custom ASS subtitle fonts (.ttf/.otf) loaded by player iframes / JASSUB Web Workers
+            // Passively capture custom ASS subtitle fonts (.ttf/.otf/.woff/.woff2) loaded by player iframes / JASSUB Web Workers
             val lowerPath = path.lowercase()
-            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf")) &&
+            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf") ||
+                    lowerPath.endsWith(".woff") || lowerPath.endsWith(".woff2")) &&
                 !lowerPath.contains("inter-") && !lowerPath.contains("roboto")
             ) {
                 val fontUrl = uri.toString()
                 val fontRef = request.requestHeaders?.get("Referer") ?: request.requestHeaders?.get("referer")
-                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey))
+                val targetEpKey = if (isBackgroundDownloadOnly && !forcedEpisodeKey.isNullOrBlank()) {
+                    forcedEpisodeKey
+                } else {
+                    resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey)
+                }
+                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, targetEpKey)
             }
 
             if (settings.adBlockEnabled) {
