@@ -3130,7 +3130,7 @@ class HlsPrefetchEngine(
             ?.value
 
         if (path.endsWith(".m3u8") || lowerUrl.contains(".m3u8")) {
-            return handlePlaylist(url, request.requestHeaders, origin, effectiveEpKey, originatingGeneration)
+            return handlePlaylist(url, request.requestHeaders, origin, effectiveEpKey, originatingGeneration, fromBackground)
         }
 
         // Fast-path skip for static page assets & API calls (avoids SHA-256 + disk stat on 95% of requests!)
@@ -3192,7 +3192,8 @@ class HlsPrefetchEngine(
         headers: Map<String, String>?,
         origin: String?,
         effectiveEpKey: String,
-        originatingGeneration: Long
+        originatingGeneration: Long,
+        fromBackground: Boolean = false
     ): WebResourceResponse? {
         val bytes = downloadBytes(url, headers) ?: return null
         val text = bytes.toString(Charsets.UTF_8)
@@ -3227,7 +3228,8 @@ class HlsPrefetchEngine(
             }
         }
 
-        if (text.contains("#EXTINF", ignoreCase = true)) {
+        val isEngine2Downloading = effectiveEpKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(effectiveEpKey)
+        if (!fromBackground && !isEngine2Downloading && text.contains("#EXTINF", ignoreCase = true)) {
             val baseUri = runCatching { URI(url) }.getOrNull()
             if (baseUri != null) {
                 val epKeyNow = effectiveEpKey

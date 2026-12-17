@@ -701,6 +701,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun drainPersistentDownloadQueue() {
+        if (!hlsPrefetchEngine.offlineEngine.isReady()) {
+            lifecycleScope.launch {
+                hlsPrefetchEngine.offlineEngine.awaitReady()
+                mainHandler.post { drainPersistentDownloadQueue() }
+            }
+            return
+        }
         if (bgDownloadWebView != null || isAnyExtensionResolving()) return
         if (activeSettings.downloadWifiOnly && !isOnWifiNetwork()) {
             deferredByWifi = true
@@ -1634,12 +1641,16 @@ class MainActivity : FragmentActivity() {
                 mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 220L)
             }
         }
-        // Auto-resume interrupted DOWNLOADING episodes from prior session if allowed
-        mainHandler.postDelayed({
-            if (!bootSettings.downloadWifiOnly || isOnWifiNetwork()) {
-                drainPersistentDownloadQueue()
+        // Auto-resume interrupted DOWNLOADING episodes from prior session after offline index loads
+        lifecycleScope.launch {
+            hlsPrefetchEngine.offlineEngine.awaitReady()
+            kotlinx.coroutines.delay(600L)
+            mainHandler.post {
+                if (!bootSettings.downloadWifiOnly || isOnWifiNetwork()) {
+                    drainPersistentDownloadQueue()
+                }
             }
-        }, 2_200L)
+        }
 
         DownloadForegroundService.onPauseToggleRequested = {
             mainHandler.post {

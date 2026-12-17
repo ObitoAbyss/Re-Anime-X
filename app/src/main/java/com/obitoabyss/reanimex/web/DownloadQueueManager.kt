@@ -183,7 +183,8 @@ class DownloadQueueManager(
         synchronized(lock) {
             _isQueuePaused.value = true
             for (i in items.indices) {
-                if (items[i].status == DownloadStatus.DOWNLOADING || items[i].status == DownloadStatus.QUEUED) {
+                val st = items[i].status
+                if (st == DownloadStatus.DOWNLOADING || st == DownloadStatus.QUEUED || st == DownloadStatus.PACKING_MKV) {
                     items[i] = items[i].copy(status = DownloadStatus.PAUSED)
                 }
             }
