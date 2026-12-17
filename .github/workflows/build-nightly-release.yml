@@ -79,7 +79,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch --tags --force
-          git fetch origin main beta 2>/dev/null || true
+          git fetch origin main Beta 2>/dev/null || true
 
       - name: Resolve Nightly version & print bump preview
         id: ver
@@ -92,17 +92,17 @@ jobs:
         run: |
           set -euo pipefail
           read_code_from_ref() {
-            git show "$1:version.properties" 2>/dev/null | grep '^VERSION_CODE=' | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true
+            git show "$1:version.nightly.properties" 2>/dev/null | grep '^VERSION_CODE=' | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true
           }
-          LOCAL_CODE=$(grep '^VERSION_CODE=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
+          LOCAL_CODE=$(grep '^VERSION_CODE=' version.nightly.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
           MAIN_CODE=$(read_code_from_ref "origin/main")
-          BETA_CODE=$(read_code_from_ref "origin/beta")
+          BETA_CODE=$(read_code_from_ref "origin/Beta")
           CUR_CODE=0
           for c in "${LOCAL_CODE:-0}" "${MAIN_CODE:-0}" "${BETA_CODE:-0}"; do
             if [ -n "$c" ] && [ "$c" -gt "$CUR_CODE" ]; then CUR_CODE="$c"; fi
           done
 
-          CUR_NAME=$(grep '^VERSION_NAME=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9A-Za-z.-' || true)
+          CUR_NAME=$(grep '^VERSION_NAME=' version.nightly.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9A-Za-z.-' || true)
           CUR_NAME=${CUR_NAME:-1.0.0}
           CUR_CORE="${CUR_NAME%%-*}"
 
@@ -196,7 +196,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [ "$DRY_RUN" != "true" ]; then
-            printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.properties
+            printf "VERSION_CODE=%s\nVERSION_NAME=%s\n" "$NEW_CODE" "$NEW_NAME" > version.nightly.properties
           fi
 
           echo "version_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
@@ -333,8 +333,8 @@ jobs:
               echo "> **Highlight:** ${EXTRA_NOTE}"
               echo ""
             fi
-            if [ -f RELEASE_NOTES.md ] && [ -s RELEASE_NOTES.md ] && [ "$CHANGELOG_SOURCE" != "git_commits" ]; then
-              cat RELEASE_NOTES.md
+            if [ -f RELEASE_NOTES_NIGHTLY.md ] && [ -s RELEASE_NOTES_NIGHTLY.md ] && [ "$CHANGELOG_SOURCE" != "git_commits" ]; then
+              cat RELEASE_NOTES_NIGHTLY.md
               echo ""
             fi
             echo "### APK Checksums (SHA-256)"
@@ -345,7 +345,7 @@ jobs:
             echo "**Build Info:** Nightly \`v${VERSION_NAME}\` (Code \`${VERSION_CODE}\`) · ${SIGNING_LABEL:-Debug build}"
           } > generated_release_notes.md
 
-      - name: Commit version.properties & Publish to ObitoAbyss/Re-Anime-X-Nightly
+      - name: Commit version.nightly.properties & Publish to ObitoAbyss/Re-Anime-X-Nightly
         if: inputs.dry_run == false && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ secrets.NIGHTLY_REPO_TOKEN }}
@@ -357,7 +357,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$BUMP" != "none" ]; then
-            git add version.properties
+            git add version.nightly.properties
             if ! git diff --cached --quiet; then
               git commit -m "chore: bump nightly version to v${VERSION_NAME} (code ${VERSION_CODE})"
               git push origin "HEAD:${GITHUB_REF_NAME}"

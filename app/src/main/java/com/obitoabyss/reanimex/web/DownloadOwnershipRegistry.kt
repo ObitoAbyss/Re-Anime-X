@@ -47,6 +47,77 @@ data class TrackKey(
  * Keyed strictly by [TrackKey] so stale generation cleanup can never delete a newer generation's state.
  */
 /**
+ * Simplified 5-tier download speed presets shared across Settings UI, SitePrefs,
+ * OfflineDownloadEngine, and HlsPrefetchEngine.
+ * Separates video vs. audio worker budgets so audio tracks never starve video segments,
+ * and safely caps localhost extension proxy tracks to prevent local socket contention.
+ */
+enum class DownloadSpeedTier(
+    val workerValue: Int,
+    val label: String,
+    val videoWorkers: Int,
+    val audioWorkers: Int,
+    val description: String
+) {
+    NORMAL(
+        workerValue = 4,
+        label = "Normal",
+        videoWorkers = 4,
+        audioWorkers = 2,
+        description = "4 video + 2 audio workers · Battery & data friendly"
+    ),
+    FAST(
+        workerValue = 8,
+        label = "Fast",
+        videoWorkers = 8,
+        audioWorkers = 3,
+        description = "8 video + 3 audio workers · Balanced everyday speed"
+    ),
+    MAX(
+        workerValue = 12,
+        label = "Max",
+        videoWorkers = 12,
+        audioWorkers = 4,
+        description = "12 video + 4 audio workers · Fast Wi-Fi & 5G"
+    ),
+    TURBO(
+        workerValue = 16,
+        label = "Turbo",
+        videoWorkers = 16,
+        audioWorkers = 4,
+        description = "16 video + 4 audio workers · High-speed parallel"
+    ),
+    TURBO_MAX(
+        workerValue = 20,
+        label = "Turbo Max",
+        videoWorkers = 20,
+        audioWorkers = 6,
+        description = "20 video + 6 audio workers · Maximum speed (some servers may rate-limit)"
+    );
+
+    fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {
+        val base = if (isAudioTrack) audioWorkers else videoWorkers
+        return if (usesLocalExtProxy) {
+            minOf(base, if (isAudioTrack) 3 else 6)
+        } else {
+            base
+        }
+    }
+
+    companion object {
+        val VALID_WORKER_VALUES: Set<Int> = entries.map { it.workerValue }.toSet()
+
+        fun fromWorkerCount(count: Int): DownloadSpeedTier = when {
+            count <= 4 -> NORMAL
+            count <= 8 -> FAST
+            count <= 12 -> MAX
+            count <= 16 -> TURBO
+            else -> TURBO_MAX
+        }
+    }
+}
+
+/**
  * Thread-safe per-episode rolling-window network speed meter (2.0 s window across 20 x 100 ms buckets).
  * Shared across all concurrent tracks (video + audio) of an episode so parallel tracks sum accurately
  * instead of overwriting each other's speed, and decays cleanly to 0 B/s when network traffic stops.

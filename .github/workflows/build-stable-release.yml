@@ -78,7 +78,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch --tags --force
-          git fetch origin main beta 2>/dev/null || true
+          git fetch origin main Beta 2>/dev/null || true
 
       - name: Resolve Stable version & print bump preview
         id: ver
@@ -93,7 +93,7 @@ jobs:
           }
           LOCAL_CODE=$(grep '^VERSION_CODE=' version.properties 2>/dev/null | tail -n 1 | cut -d'=' -f2 | tr -cd '0-9' || true)
           MAIN_CODE=$(read_code_from_ref "origin/main")
-          BETA_CODE=$(read_code_from_ref "origin/beta")
+          BETA_CODE=$(read_code_from_ref "origin/Beta")
           CUR_CODE=0
           for c in "${LOCAL_CODE:-0}" "${MAIN_CODE:-0}" "${BETA_CODE:-0}"; do
             if [ -n "$c" ] && [ "$c" -gt "$CUR_CODE" ]; then CUR_CODE="$c"; fi

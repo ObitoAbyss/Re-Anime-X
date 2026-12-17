@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.SaveAlt
 import com.obitoabyss.reanimex.web.DownloadProgressState
+import com.obitoabyss.reanimex.web.DownloadSpeedTier
 import com.obitoabyss.reanimex.web.DownloadStatus
 import com.obitoabyss.reanimex.web.QueuedDownloadItem
 import com.obitoabyss.reanimex.web.InstalledAniyomiExtension
@@ -609,7 +610,7 @@ internal fun SettingsSavedTab(
                 else -> "All Subs"
             }
         )
-        append(" · ${settings.downloadWorkerCount}w")
+        append(" · ${DownloadSpeedTier.fromWorkerCount(settings.downloadWorkerCount).label}")
         if (settings.downloadWifiOnly) append(" · Wi-Fi")
         if (settings.localProxyFallbackEnabled) append(" · Proxy")
     }
@@ -1616,15 +1617,43 @@ internal fun DownloadOptionsSubPage(
                     letterSpacing = 0.8.sp
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Parallel Segment Workers", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    UnifiedSegmentedTrack(
-                        options = listOf("4" to "Saver (4)", "8" to "Balanced (8)", "12" to "Turbo (12)"),
-                        selectedKey = settings.downloadWorkerCount.toString(),
-                        onSelect = { key ->
-                            key.toIntOrNull()?.let { cnt ->
-                                onUpdateDownloadOptions(null, null, null, null, cnt, null, null, null)
-                            }
+                    val activeSpeedTier = DownloadSpeedTier.fromWorkerCount(settings.downloadWorkerCount)
+                    Text("Download Speed", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(DownloadSpeedTier.NORMAL, DownloadSpeedTier.FAST, DownloadSpeedTier.MAX).forEach { tier ->
+                            ReSegmentPill(
+                                text = tier.label,
+                                selected = activeSpeedTier == tier,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onUpdateDownloadOptions(null, null, null, null, tier.workerValue, null, null, null)
+                                }
+                            )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(DownloadSpeedTier.TURBO, DownloadSpeedTier.TURBO_MAX).forEach { tier ->
+                            ReSegmentPill(
+                                text = tier.label,
+                                selected = activeSpeedTier == tier,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    onUpdateDownloadOptions(null, null, null, null, tier.workerValue, null, null, null)
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        text = activeSpeedTier.description,
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
                     )
                 }
                 ReDivider()

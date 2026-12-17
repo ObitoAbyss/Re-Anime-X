@@ -213,7 +213,7 @@ class SitePrefs(context: Context) {
             downloadSubsMode = prefs.getString(KEY_DL_SUBS, DL_SUBS_ALL)
                 ?.takeIf { it in VALID_DL_SUBS } ?: DL_SUBS_ALL,
             downloadWifiOnly = prefs.getBoolean(KEY_DL_WIFI_ONLY, false),
-            downloadWorkerCount = prefs.getInt(KEY_DL_WORKERS, 12).let { if (it == 4 || it == 8 || it == 12) it else 12 },
+            downloadWorkerCount = prefs.getInt(KEY_DL_WORKERS, 12).let { if (it == 4 || it == 8 || it == 12 || it == 16 || it == 20) it else 12 },
             downloadAllAudio = prefs.getBoolean(KEY_DL_ALL_AUDIO, true),
             localProxyFallbackEnabled = prefs.getBoolean(KEY_LOCAL_PROXY_FALLBACK, false),
             forceLocalProxyDebug = prefs.getBoolean(KEY_FORCE_LOCAL_PROXY_DEBUG, false),
@@ -285,7 +285,7 @@ class SitePrefs(context: Context) {
         if (langPref != null && langPref in VALID_DL_LANGS) ed.putString(KEY_DL_LANG, langPref)
         if (subsMode != null && subsMode in VALID_DL_SUBS) ed.putString(KEY_DL_SUBS, subsMode)
         if (wifiOnly != null) ed.putBoolean(KEY_DL_WIFI_ONLY, wifiOnly)
-        if (workerCount != null) ed.putInt(KEY_DL_WORKERS, if (workerCount == 4 || workerCount == 8 || workerCount == 12) workerCount else 12)
+        if (workerCount != null) ed.putInt(KEY_DL_WORKERS, if (workerCount == 4 || workerCount == 8 || workerCount == 12 || workerCount == 16 || workerCount == 20) workerCount else 12)
         if (allAudio != null) ed.putBoolean(KEY_DL_ALL_AUDIO, allAudio)
         if (autoDeleteWatched != null) ed.putBoolean(KEY_DL_AUTO_DELETE, autoDeleteWatched)
         if (cacheExtras != null) ed.putBoolean(KEY_DL_CACHE_EXTRAS, cacheExtras)

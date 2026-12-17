@@ -6,14 +6,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val versionProps = Properties().apply {
+val stableVersionProps = Properties().apply {
     val vf = rootProject.file("version.properties")
     if (vf.exists()) {
         vf.inputStream().use { load(it) }
     }
 }
-val appVersionCode = versionProps.getProperty("VERSION_CODE")?.toIntOrNull() ?: 1
-val appVersionName = versionProps.getProperty("VERSION_NAME") ?: "1.0.0"
+val stableVersionCode = stableVersionProps.getProperty("VERSION_CODE")?.toIntOrNull() ?: 1
+val stableVersionName = stableVersionProps.getProperty("VERSION_NAME") ?: "1.0.0"
+
+// Strictly isolated Nightly version file (zero fallback to version.properties)
+val nightlyVersionProps = Properties().apply {
+    val vf = rootProject.file("version.nightly.properties")
+    if (vf.exists()) {
+        vf.inputStream().use { load(it) }
+    }
+}
+val nightlyVersionCode = nightlyVersionProps.getProperty("VERSION_CODE")?.toIntOrNull() ?: 1
+val nightlyVersionName = nightlyVersionProps.getProperty("VERSION_NAME") ?: "1.0.0-nightly.1"
 
 android {
     namespace = "com.obitoabyss.reanimex"
@@ -23,8 +33,8 @@ android {
         applicationId = "com.obitoabyss.reanimex"
         minSdk = 26
         targetSdk = 35
-        versionCode = appVersionCode
-        versionName = appVersionName
+        versionCode = stableVersionCode
+        versionName = stableVersionName
         resourceConfigurations += listOf("en")
 
         val ghRepoId = (System.getenv("GITHUB_REPOSITORY_ID") ?: "").trim()
@@ -39,11 +49,15 @@ android {
     productFlavors {
         create("stable") {
             dimension = "channel"
+            versionCode = stableVersionCode
+            versionName = stableVersionName
             buildConfigField("Boolean", "IS_NIGHTLY", "false")
         }
         create("nightly") {
             dimension = "channel"
             applicationIdSuffix = ".nightly"
+            versionCode = nightlyVersionCode
+            versionName = nightlyVersionName
             buildConfigField("Boolean", "IS_NIGHTLY", "true")
         }
     }

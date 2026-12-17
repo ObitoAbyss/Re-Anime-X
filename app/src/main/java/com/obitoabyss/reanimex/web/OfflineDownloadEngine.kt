@@ -1194,8 +1194,12 @@ class OfflineDownloadEngine(
         val usesLocalExtProxy = segments.firstOrNull { !it.isGap }?.url?.let { u ->
             runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(u)) }.getOrDefault(false)
         } ?: false
-        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 8
-        val workerCount = minOf(configuredWorkerCount.coerceIn(2, maxWorkersForTrack), (totalSegs - startIdx).coerceAtLeast(1))
+        val speedTier = DownloadSpeedTier.fromWorkerCount(configuredWorkerCount)
+        val desiredWorkers = speedTier.workersForTrack(
+            isAudioTrack = manifest.isAudioTrack,
+            usesLocalExtProxy = usesLocalExtProxy
+        )
+        val workerCount = minOf(desiredWorkers, (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
@@ -2457,7 +2461,7 @@ class OfflineDownloadEngine(
     }
 
     companion object {
-        private const val WORKER_POOL_SIZE = 28
+        private const val WORKER_POOL_SIZE = 36
         private const val MIN_AHEAD_CHUNKS = 32
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
     }
