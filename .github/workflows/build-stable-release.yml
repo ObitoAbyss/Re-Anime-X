@@ -289,8 +289,6 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## Re:anime X v${VERSION_NAME}"
-            echo ""
             if [ -n "$EXTRA_NOTE" ]; then
               echo "> **Highlight:** ${EXTRA_NOTE}"
               echo ""
