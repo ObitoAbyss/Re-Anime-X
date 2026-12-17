@@ -2789,21 +2789,33 @@
       injectBatchButton();
       syncEpisodeDownloadedBadges();
     };
+    const isIgnoredPlayerMutation = (mutations) => {
+      if (!Array.isArray(mutations) || !mutations.length) return false;
+      for (let i = 0; i < mutations.length; i++) {
+        const t = mutations[i] && mutations[i].target;
+        const el = t && t.nodeType === 1 ? t : (t && t.parentElement);
+        if (!el || !el.closest) return false;
+        if (!el.closest('.art-video-player, .libassjs-canvas, [data-rx-watch-actions], [data-rx-lib-nav], .rx-watch-dl-btn')) {
+          return false;
+        }
+      }
+      return true;
+    };
     const scheduleFastNavPatch = () => {
       if (navRafQueued) return;
       const now = Date.now();
       if (now - lastFastNavAt < 250) return;
-      const needsLib = !document.querySelector('[data-rx-lib-nav="1"]');
-      const needsProf = !!document.querySelector('a[href="/profile"]:not([data-rx-prof-renamed="1"]), a[href^="/profile?"]:not([data-rx-prof-renamed="1"])');
-      if (!needsLib && !needsProf) return;
       navRafQueued = true;
       lastFastNavAt = now;
       (window.requestAnimationFrame || ((fn) => setTimeout(fn, 16)))(() => {
         navRafQueued = false;
-        patchNavigationAndProfileMenu();
+        const needsLib = !document.querySelector('[data-rx-lib-nav="1"]');
+        const needsProf = !!document.querySelector('a[href="/profile"]:not([data-rx-prof-renamed="1"]), a[href^="/profile?"]:not([data-rx-prof-renamed="1"])');
+        if (needsLib || needsProf) patchNavigationAndProfileMenu();
       });
     };
-    const scheduleUiPatch = () => {
+    const scheduleUiPatch = (mutations) => {
+      if (isIgnoredPlayerMutation(mutations)) return;
       scheduleFastNavPatch();
       if (uiPatchQueued) return;
       uiPatchQueued = true;
@@ -3736,8 +3748,12 @@
       }, 120);
     };
 
-    const watchObs = new MutationObserver(() => {
+    const watchObs = new MutationObserver((mutations) => {
       if (watchMutating || !/\/watch\//i.test(location.pathname)) return;
+      if (Array.isArray(mutations) && mutations.length > 0 && mutations.every((m) => {
+        const el = m.target && m.target.nodeType === 1 ? m.target : m.target?.parentElement;
+        return el && el.closest && el.closest('.art-video-player, .libassjs-canvas, [data-rx-watch-actions], [data-rx-toast]');
+      })) return;
       scheduleWatchSync();
     });
     const startWatchObserver = () => {

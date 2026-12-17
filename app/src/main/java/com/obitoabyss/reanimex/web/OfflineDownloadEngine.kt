@@ -557,11 +557,13 @@ class OfflineDownloadEngine(
             val meta = episodesByKey[clean]
             if (meta != null) {
                 val finalBytes = finalMkvFile.length()
+                val trackCount = countDownloadedAudioTracks(finalMkvFile.parentFile ?: existingEpisodeDirFor(clean))
                 val updated = meta.copy(
                     downloadedSegments = maxOf(meta.totalSegments, meta.downloadedSegments),
                     totalBytes = finalBytes,
                     isDownloading = false,
-                    savedAt = System.currentTimeMillis()
+                    savedAt = System.currentTimeMillis(),
+                    audioTrackCount = trackCount
                 )
                 episodesByKey[clean] = updated
                 saveEpisodeMetaLocked(clean, updated)
@@ -598,11 +600,13 @@ class OfflineDownloadEngine(
             if (meta != null) {
                 val dir = existingEpisodeDirFor(clean)
                 val finalBytes = computeEpisodeDirBytes(dir)
+                val trackCount = countDownloadedAudioTracks(dir)
                 val updated = meta.copy(
                     downloadedSegments = maxOf(meta.totalSegments, meta.downloadedSegments),
                     totalBytes = maxOf(finalBytes, meta.totalBytes),
                     isDownloading = false,
-                    savedAt = System.currentTimeMillis()
+                    savedAt = System.currentTimeMillis(),
+                    audioTrackCount = trackCount
                 )
                 episodesByKey[clean] = updated
                 saveEpisodeMetaLocked(clean, updated)
@@ -660,11 +664,13 @@ class OfflineDownloadEngine(
             val meta = episodesByKey[clean]
             if (meta != null) {
                 val finalBytes = finalMkvFile.length()
+                val trackCount = countDownloadedAudioTracks(finalMkvFile.parentFile ?: existingEpisodeDirFor(clean))
                 val updated = meta.copy(
                     downloadedSegments = maxOf(meta.totalSegments, meta.downloadedSegments),
                     totalBytes = finalBytes,
                     isDownloading = false,
-                    savedAt = System.currentTimeMillis()
+                    savedAt = System.currentTimeMillis(),
+                    audioTrackCount = trackCount
                 )
                 episodesByKey[clean] = updated
                 saveEpisodeMetaLocked(clean, updated)
@@ -2445,17 +2451,28 @@ class OfflineDownloadEngine(
         logger.log("DL", "Deleted all offline episodes")
     }
 
-    fun getEpisodes(): List<EpisodeDownloadMeta> {
+    fun getEpisodes(refreshDiskStats: Boolean = true): List<EpisodeDownloadMeta> {
+        val progMap = _progressMap.value
         return episodesByKey.values.map { meta ->
             val running = isAnyTrackRunning(meta.episodeKey)
-            val dir = existingEpisodeDirFor(meta.episodeKey)
-            val bytes = computeEpisodeDirBytes(dir)
-            meta.copy(
-                totalBytes = if (dir.exists()) bytes else meta.totalBytes,
-                isDownloading = running,
-                pinned = true,
-                audioTrackCount = countDownloadedAudioTracks(dir)
-            )
+            if (refreshDiskStats) {
+                val dir = existingEpisodeDirFor(meta.episodeKey)
+                val bytes = computeEpisodeDirBytes(dir)
+                val tracks = countDownloadedAudioTracks(dir)
+                meta.copy(
+                    totalBytes = if (dir.exists()) bytes else meta.totalBytes,
+                    isDownloading = running,
+                    pinned = true,
+                    audioTrackCount = tracks
+                )
+            } else {
+                val liveBytes = progMap[meta.episodeKey]?.downloadedBytes ?: 0L
+                meta.copy(
+                    totalBytes = maxOf(meta.totalBytes, liveBytes),
+                    isDownloading = running,
+                    pinned = true
+                )
+            }
         }.sortedByDescending { it.savedAt }
     }
 
@@ -2567,6 +2584,7 @@ class OfflineDownloadEngine(
                 val bytes = computeEpisodeDirBytes(dir)
                 val totalSegs = obj.optInt("totalSegments", 0)
                 val dlSegs = obj.optInt("downloadedSegments", 0)
+                val trackCount = countDownloadedAudioTracks(dir)
                 episodesByKey[ek] = EpisodeDownloadMeta(
                     episodeKey = ek,
                     slug = obj.optString("slug", ek.substringBefore(":")),
@@ -2581,7 +2599,8 @@ class OfflineDownloadEngine(
                     totalBytes = maxOf(bytes, obj.optLong("totalBytes", 0L)),
                     pinned = true,
                     isDownloading = false,
-                    savedAt = obj.optLong("savedAt", System.currentTimeMillis())
+                    savedAt = obj.optLong("savedAt", System.currentTimeMillis()),
+                    audioTrackCount = trackCount
                 )
             }
         }
