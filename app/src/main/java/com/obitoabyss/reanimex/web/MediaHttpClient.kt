@@ -178,10 +178,16 @@ object MediaHttpClient {
                     return res
                 }
                 is FetchResult.HttpError -> {
-                    if (res.statusCode == 416) {
+                    val wasOptimisticResume416 = res.statusCode == 416 && attemptReq.byteRangeStart != null && req.byteRangeStart == null
+                    if (wasOptimisticResume416) {
                         supportsRangeResume = false
                         runCatching { dest.delete() }
-                    } else if (res.isPermanent || attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                        if (attempt < totalAttempts - 1) {
+                            lastResult = res
+                            continue
+                        }
+                    }
+                    if (res.isPermanent || attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
                         runCatching { dest.delete() }
                     }
                     if (res.isPermanent || attempt == totalAttempts - 1) return res
@@ -465,14 +471,22 @@ object MediaHttpClient {
             expectedExactLen = if (declaredLen > 0L) declaredLen else -1L,
             onBytesRead = req.onBytesRead
         )
-        return if (written < 0L) {
-            runCatching { dest.delete() }
-            FetchResult.ValidationError("Truncated or oversized response (declared=$declaredLen)")
-        } else if (written == 0L) {
-            runCatching { dest.delete() }
-            FetchResult.ValidationError("Empty 0-byte response body")
-        } else {
-            FetchResult.Success(written, finalUri, code)
+        return when {
+            maxBytes > 0L && dest.length() > maxBytes -> {
+                runCatching { dest.delete() }
+                FetchResult.ValidationError("Response exceeded maxBytes ($maxBytes)")
+            }
+            written == 0L -> {
+                runCatching { dest.delete() }
+                FetchResult.ValidationError("Empty 0-byte response body")
+            }
+            written < 0L -> {
+                if (dest.length() < MIN_RESUME_SEGMENT_BYTES || req.byteRangeEnd != null) {
+                    runCatching { dest.delete() }
+                }
+                FetchResult.IoError("Truncated response (declared=$declaredLen, received=${dest.length()})")
+            }
+            else -> FetchResult.Success(written, finalUri, code)
         }
     }
 
