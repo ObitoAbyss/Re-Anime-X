@@ -820,7 +820,15 @@ class MainActivity : FragmentActivity() {
                         ep = ep,
                         preferredQuality = activeSettings.downloadQuality,
                         subsMode = activeSettings.downloadSubsMode,
-                        generation = lease.generation
+                        generation = lease.generation,
+                        onHlsResolved = {
+                            downloadOwnershipRegistry.transition(
+                                cleanKey,
+                                lease.generation,
+                                DownloadOwner.EXTENSION_DIRECT,
+                                DownloadOwner.EXTENSION_HLS
+                            )
+                        }
                     )
                 },
                 onFailure = { Result.failure(it) }

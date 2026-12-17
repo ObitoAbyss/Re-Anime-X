@@ -629,7 +629,7 @@ class AniyomiExtensionManager(
                     } else {
                         hlsVideos.addAll(hv)
                         val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
-                        if (wantAllAudio && hosterMatchesServer && hlsVideos.any { it.audioTracks.size >= 2 }) break
+                        if (hosterMatchesServer && (!wantAllAudio || hlsVideos.any { it.audioTracks.size >= 2 })) break
                     }
                 }
             }

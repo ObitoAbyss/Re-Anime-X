@@ -67,4 +67,27 @@ class AuditFixesRegressionTest {
         val dirTarget = File(root, "folder").apply { mkdirs() }
         assertFalse(AudioCaptureUtils.writeJsonAtomically(dirTarget, """{"step":3}"""))
     }
+
+    @Test
+    fun downloadSpeedTierScalesHelperProxyWorkersUpToTwelveAndFour() {
+        assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(8, DownloadSpeedTier.FAST.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(12, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(12, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(4, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+        assertEquals(4, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+    }
+
+    @Test
+    fun expectedTrackTrackerSeparatesLiveBytesFromContiguousCommittedBytes() {
+        val tracker = ExpectedTrackTracker()
+        tracker.liveBytesDownloaded.addAndGet(512_000L)
+        tracker.finishedSegments["video"] = 2
+        tracker.committedSegments["video"] = 0
+        tracker.committedBytes["video"] = 0L
+
+        assertEquals(512_000L, tracker.liveBytesDownloaded.get())
+        assertEquals(2, tracker.finishedSegments["video"])
+        assertEquals(0L, tracker.committedBytes["video"])
+    }
 }

@@ -98,7 +98,7 @@ enum class DownloadSpeedTier(
     fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {
         val base = if (isAudioTrack) audioWorkers else videoWorkers
         return if (usesLocalExtProxy) {
-            minOf(base, if (isAudioTrack) 3 else 6)
+            minOf(base, if (isAudioTrack) 4 else 12)
         } else {
             base
         }
@@ -209,6 +209,10 @@ class ExpectedTrackTracker(
     val committedSegments: MutableMap<String, Int> = LinkedHashMap(),
     val totalSegments: MutableMap<String, Int> = LinkedHashMap(),
     val committedBytes: MutableMap<String, Long> = LinkedHashMap(),
+    val finishedSegments: MutableMap<String, Int> = LinkedHashMap(),
+    val finishedDurationSec: MutableMap<String, Double> = LinkedHashMap(),
+    val finishedBytes: MutableMap<String, Long> = LinkedHashMap(),
+    val liveBytesDownloaded: AtomicLong = AtomicLong(0L),
     val speedMeter: EpisodeSpeedMeter = EpisodeSpeedMeter()
 )
 

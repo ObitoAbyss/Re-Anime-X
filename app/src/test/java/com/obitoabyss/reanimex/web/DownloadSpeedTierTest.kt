@@ -28,8 +28,8 @@ class DownloadSpeedTierTest {
 
     @Test
     fun safelyCapsLocalExtensionProxyTracks() {
-        assertEquals(6, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
-        assertEquals(3, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+        assertEquals(12, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(4, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
         assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
         assertEquals(2, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
     }

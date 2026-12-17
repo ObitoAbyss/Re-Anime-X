@@ -874,11 +874,10 @@ class HlsPrefetchEngine(
         if (fontUrls.isEmpty()) return
         val cleanEpKey = episodeKey.trim()
         scope.launch {
-            val targetDir = if (cleanEpKey.isNotBlank()) {
+            val globalFontDir = File(appContext.filesDir, "mpv_fonts").apply { mkdirs() }
+            val epFontDir = if (cleanEpKey.isNotBlank()) {
                 File(offlineEngine.episodeDirFor(cleanEpKey), "fonts").apply { mkdirs() }
-            } else {
-                File(appContext.filesDir, "mpv_fonts").apply { mkdirs() }
-            }
+            } else null
             for (rawUrl in fontUrls.distinct()) {
                 val u = rawUrl.trim()
                 if (!u.startsWith("http")) continue
@@ -887,8 +886,19 @@ class HlsPrefetchEngine(
                 if (!lowerClean.endsWith(".ttf") && !lowerClean.endsWith(".otf") &&
                     !lowerClean.endsWith(".woff") && !lowerClean.endsWith(".woff2")
                 ) continue
-                val dest = File(targetDir, cleanName)
-                if (dest.exists() && dest.length() > 1_024L) continue
+                val epDest = epFontDir?.let { File(it, cleanName) }
+                if (epDest != null && epDest.exists() && epDest.length() > 1_024L) continue
+                val globalDest = File(globalFontDir, cleanName)
+                if (globalDest.exists() && globalDest.length() > 1_024L) {
+                    if (epDest != null) {
+                        runCatching {
+                            globalDest.copyTo(epDest, overwrite = true)
+                            if (lowerClean.endsWith(".woff")) unpackWoff1ToSfnt(epDest)
+                        }
+                    }
+                    continue
+                }
+                if (epDest == null && globalDest.exists() && globalDest.length() > 1_024L) continue
                 runCatching {
                     val conn = (URL(u).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 8_000
@@ -899,10 +909,16 @@ class HlsPrefetchEngine(
                     }
                     try {
                         if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { inp -> dest.outputStream().use { out -> inp.copyTo(out) } }
-                            logger.log("HLS", "Cached episode ASS font: ${dest.name} (${dest.length() / 1024} KB)")
+                            conn.inputStream.use { inp -> globalDest.outputStream().use { out -> inp.copyTo(out) } }
+                            logger.log("HLS", "Cached ASS font: ${globalDest.name} (${globalDest.length() / 1024} KB)")
+                            if (epDest != null) {
+                                runCatching { globalDest.copyTo(epDest, overwrite = true) }
+                            }
                             if (lowerClean.endsWith(".woff")) {
-                                unpackWoff1ToSfnt(dest)?.let { unpacked ->
+                                unpackWoff1ToSfnt(globalDest)?.let { unpacked ->
+                                    if (epFontDir != null) {
+                                        runCatching { unpacked.copyTo(File(epFontDir, unpacked.name), overwrite = true) }
+                                    }
                                     logger.log("HLS", "Unpacked WOFF1 font for libass: ${unpacked.name} (${unpacked.length() / 1024} KB)")
                                 }
                             }
@@ -3136,7 +3152,7 @@ class HlsPrefetchEngine(
                 resolvedGen
             }
             if (forceFull) pinnedEpisodes.add(epKey)
-            cancelPrefetchJobsForEpisode(epKey)
+            cancelAllEngine1Prefetches()
             logger.hlsPlaylists.incrementAndGet()
             if (normalizedManifest != null) {
                 offlineEngine.enqueueNormalizedTrack(
@@ -3161,13 +3177,18 @@ class HlsPrefetchEngine(
             return
         }
 
+        // Skip Engine 1 completely when episode is already saved/owned/downloading in Engine 2
+        if (alreadyPackedMedia || currentOwner != DownloadOwner.NONE || (epKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(epKey))) {
+            return
+        }
+
         // Engine 1: Temporary FastStream online buffer only
         val effectiveStart = startIndex
         val safeStart = effectiveStart.coerceIn(0, (urls.size - 1).coerceAtLeast(0))
         val remaining = urls.subList(safeStart, urls.size)
 
         val batch: List<String> = when {
-            forceFull || isPinnedEp || preloadMode == SitePrefs.PRELOAD_FULL -> remaining
+            forceFull || preloadMode == SitePrefs.PRELOAD_FULL -> remaining
             preloadMode == SitePrefs.PRELOAD_HALF -> {
                 val halfCount = ((urls.size + 1) / 2).coerceAtLeast(10)
                 remaining.take(halfCount)
@@ -3621,6 +3642,11 @@ class HlsPrefetchEngine(
         if (cancelled > 0) {
             logger.log("HLS", "Cancelled $cancelled Engine 1 prefetch jobs for $epKey")
         }
+    }
+
+    private fun cancelAllEngine1Prefetches() {
+        val allKeys = activeEpisodeJobs.keys.toList()
+        allKeys.forEach { cancelPrefetchJobsForEpisode(it) }
     }
 
     private fun cancelOtherEpisodePrefetches(keepEpKey: String) {
@@ -4251,7 +4277,8 @@ class HlsPrefetchEngine(
         ep: String = "",
         preferredQuality: String = SitePrefs.DL_QUALITY_AUTO,
         subsMode: String = SitePrefs.DL_SUBS_ALL,
-        generation: Long = 0L
+        generation: Long = 0L,
+        onHlsResolved: (() -> Unit)? = null
     ): Result<Unit> = runCatching {
         val cleanKey = episodeKey.trim()
         require(cleanKey.isNotBlank()) { "Blank episodeKey" }
@@ -4513,6 +4540,8 @@ class HlsPrefetchEngine(
             ).getOrThrow()
         } else null
 
+        cancelAllEngine1Prefetches()
+        onHlsResolved?.invoke()
         offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), generation)
         if (audioManifest != null) {
             offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), generation)

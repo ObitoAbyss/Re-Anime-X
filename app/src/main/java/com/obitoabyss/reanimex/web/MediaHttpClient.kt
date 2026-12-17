@@ -48,6 +48,7 @@ import kotlin.random.Random
 object MediaHttpClient {
 
     const val MAX_REDIRECTS = 5
+    internal const val MIN_RESUME_SEGMENT_BYTES = 256L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000L
     private const val READ_TIMEOUT_MS = 20_000L
     private const val WRITE_TIMEOUT_MS = 15_000L
@@ -159,10 +160,17 @@ object MediaHttpClient {
     ): FetchResult {
         val totalAttempts = maxRetries.coerceAtLeast(1)
         var lastResult: FetchResult = FetchResult.IoError("No attempts executed")
+        var supportsRangeResume = req.byteRangeStart == null && req.byteRangeEnd == null
 
         for (attempt in 0 until totalAttempts) {
             currentCoroutineContext().ensureActive()
-            val res = fetchToFileOnce(req, dest, maxBytes)
+            val resumeLen = if (supportsRangeResume && dest.exists() && dest.length() >= MIN_RESUME_SEGMENT_BYTES) {
+                dest.length()
+            } else {
+                0L
+            }
+            val attemptReq = if (resumeLen > 0L) req.copy(byteRangeStart = resumeLen) else req
+            val res = fetchToFileOnce(attemptReq, dest, maxBytes)
             when (res) {
                 is FetchResult.Success -> return res
                 is FetchResult.ValidationError -> {
@@ -170,7 +178,12 @@ object MediaHttpClient {
                     return res
                 }
                 is FetchResult.HttpError -> {
-                    runCatching { dest.delete() }
+                    if (res.statusCode == 416) {
+                        supportsRangeResume = false
+                        runCatching { dest.delete() }
+                    } else if (res.isPermanent || attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                        runCatching { dest.delete() }
+                    }
                     if (res.isPermanent || attempt == totalAttempts - 1) return res
                     val waitMs = res.retryAfterMs?.coerceIn(250L, MAX_RETRY_AFTER_MS)
                         ?: backoffDelayMs(attempt)
@@ -178,7 +191,9 @@ object MediaHttpClient {
                     lastResult = res
                 }
                 is FetchResult.IoError -> {
-                    runCatching { dest.delete() }
+                    if (attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                        runCatching { dest.delete() }
+                    }
                     if (attempt == totalAttempts - 1) return res
                     delay(backoffDelayMs(attempt))
                     lastResult = res
@@ -335,7 +350,9 @@ object MediaHttpClient {
             runCatching { dest.delete() }
             FetchResult.ValidationError(ve.message ?: "Redirect validation failed")
         } catch (t: Throwable) {
-            runCatching { dest.delete() }
+            if (req.byteRangeEnd != null || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                runCatching { dest.delete() }
+            }
             FetchResult.IoError(t.message ?: t.javaClass.simpleName, t)
         }
     }
@@ -364,6 +381,7 @@ object MediaHttpClient {
 
         val body = resp.body ?: return FetchResult.ValidationError("Empty 0-byte response body")
         val hasRange = req.byteRangeStart != null && req.byteRangeEnd != null
+        val isOpenResume = req.byteRangeStart != null && req.byteRangeStart > 0L && req.byteRangeEnd == null
         val expectedRangeLen = if (hasRange) (req.byteRangeEnd!! - req.byteRangeStart!! + 1L) else -1L
         if (hasRange && (req.byteRangeStart!! < 0L || req.byteRangeEnd!! < req.byteRangeStart!!)) {
             return FetchResult.ValidationError("Invalid byte range: ${req.byteRangeStart}..${req.byteRangeEnd}")
@@ -373,6 +391,37 @@ object MediaHttpClient {
         }
 
         dest.parentFile?.mkdirs()
+
+        if (isOpenResume) {
+            val resumeOffset = req.byteRangeStart!!
+            if (code == 206) {
+                val cr = resp.header("Content-Range")
+                val parsed = parseAndValidateResumeContentRange(cr, resumeOffset)
+                    ?: return FetchResult.ValidationError("Mismatched resume Content-Range: $cr")
+                val declaredPartLen = body.contentLength()
+                val expectedTotal = parsed.total
+                val written = copyStreamChecked(
+                    input = body.byteStream(),
+                    dest = dest,
+                    expectedContentLength = declaredPartLen,
+                    maxBytes = maxBytes,
+                    expectedExactLen = if (declaredPartLen > 0L) declaredPartLen else -1L,
+                    onBytesRead = req.onBytesRead,
+                    append = true
+                )
+                if (written < 0L) {
+                    return FetchResult.IoError("Truncated or oversized 206 resume response")
+                }
+                val finalLen = dest.length()
+                if (expectedTotal != null && finalLen != expectedTotal) {
+                    return FetchResult.IoError("Incomplete 206 resume ($finalLen/$expectedTotal)")
+                }
+                return FetchResult.Success(finalLen, finalUri, code)
+            } else if (code != 200) {
+                return FetchResult.ValidationError("Unexpected HTTP $code for open-ended resume")
+            }
+            // Server returned 200 OK instead of 206; fall through cleanly to full byte-0 overwrite (append = false)
+        }
 
         if (hasRange) {
             if (code == 206) {
@@ -500,20 +549,22 @@ object MediaHttpClient {
         expectedContentLength: Long,
         maxBytes: Long,
         expectedExactLen: Long,
-        onBytesRead: ((Long) -> Unit)? = null
+        onBytesRead: ((Long) -> Unit)? = null,
+        append: Boolean = false
     ): Long {
         val buf = ByteArray(64 * 1024)
         var total = 0L
+        val existingBase = if (append && dest.exists()) dest.length() else 0L
         var nextSpaceCheckAt = 2L * 1024L * 1024L
         input.use { inp ->
-            FileOutputStream(dest).use { out ->
+            FileOutputStream(dest, append).use { out ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val n = inp.read(buf)
                     if (n <= 0) break
                     total += n
                     onBytesRead?.invoke(n.toLong())
-                    if (maxBytes > 0L && total > maxBytes) return -1L
+                    if (maxBytes > 0L && existingBase + total > maxBytes) return -1L
                     if (maxBytes <= 0L && total >= nextSpaceCheckAt) {
                         if (!hasEnoughFreeSpace(dest, MIN_FREE_DISK_BYTES)) return -1L
                         nextSpaceCheckAt = total + (2L * 1024L * 1024L)

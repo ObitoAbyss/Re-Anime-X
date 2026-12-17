@@ -30,8 +30,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -1204,12 +1207,16 @@ class OfflineDownloadEngine(
             }
         }
 
-        // Pre-seed committed progress in tracker for resumed segments
+        // Pre-seed committed & live progress in tracker for resumed segments
         val resumedDur = segments.take(startIdx).sumOf { it.durationSec }
         synchronized(tracker) {
             tracker.committedDurationSec[trackPrefix] = resumedDur
             tracker.committedSegments[trackPrefix] = startIdx
             tracker.committedBytes[trackPrefix] = initialBytes
+            tracker.finishedSegments[trackPrefix] = startIdx
+            tracker.finishedDurationSec[trackPrefix] = resumedDur
+            tracker.finishedBytes[trackPrefix] = initialBytes
+            tracker.liveBytesDownloaded.set(maxOf(tracker.liveBytesDownloaded.get(), initialBytes))
         }
 
         val nextWriteIndex = AtomicInteger(startIdx)
@@ -1218,6 +1225,8 @@ class OfflineDownloadEngine(
 
         fun recordNetworkBytes(delta: Long) {
             tracker.speedMeter.recordBytes(delta)
+            val liveTotal = tracker.liveBytesDownloaded.addAndGet(delta)
+            emitCommittedProgress(cleanKey, tracker, liveTotal, force = false, originatingGen = originatingGen)
         }
 
         val fatalError = AtomicReference<String?>(null)
@@ -1256,7 +1265,15 @@ class OfflineDownloadEngine(
                     if (seg.isGap) continue
 
                     val prepFile = File(tmpDir, "seg_$idx.prep")
-                    if (prepFile.exists() && prepFile.length() > 0L) continue
+                    if (prepFile.exists() && prepFile.length() > 0L) {
+                        val existingPrepLen = prepFile.length()
+                        trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
+                            t.finishedSegments[trackPrefix] = (t.finishedSegments[trackPrefix] ?: startIdx) + 1
+                            t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
+                            t.finishedBytes[trackPrefix] = (t.finishedBytes[trackPrefix] ?: initialBytes) + existingPrepLen
+                        }
+                        continue
+                    }
 
                     val tmpFile = File(tmpDir, "seg_$idx.tmp")
                     val req = MediaHttpClient.HttpRequest(
@@ -1287,7 +1304,13 @@ class OfflineDownloadEngine(
                                 segmentFailures[idx] = "Segment #$idx rejected: ${prepRes.reason}"
                                 continue
                             }
-                            // Live speed is already tracked per 64 KB chunk via onBytesRead (avoids double-counting)
+                            val segPrepBytes = prepFile.length()
+                            trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
+                                t.finishedSegments[trackPrefix] = (t.finishedSegments[trackPrefix] ?: startIdx) + 1
+                                t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
+                                t.finishedBytes[trackPrefix] = (t.finishedBytes[trackPrefix] ?: initialBytes) + segPrepBytes
+                            }
+                            emitCommittedProgress(cleanKey, tracker, tracker.liveBytesDownloaded.get(), force = false, originatingGen = originatingGen)
                         }
                         is MediaHttpClient.FetchResult.HttpError -> {
                             runCatching { tmpFile.delete() }
@@ -2001,19 +2024,40 @@ class OfflineDownloadEngine(
         val totSegs: Int
         val aggBytes: Long
         val allExpectedComplete: Boolean
+        val estTotalBytes: Long
         synchronized(tracker) {
             val totalDur = tracker.expectedTracks.sumOf { t ->
                 tracker.totalDurationSec[t] ?: (tracker.totalDurationSec["video"] ?: 0.0)
             }
-            val doneDur = tracker.expectedTracks.sumOf { t -> tracker.committedDurationSec[t] ?: 0.0 }
-            doneSegs = tracker.committedSegments.values.sum()
+            val doneDur = tracker.expectedTracks.sumOf { t ->
+                maxOf(tracker.committedDurationSec[t] ?: 0.0, tracker.finishedDurationSec[t] ?: 0.0)
+            }
             totSegs = tracker.totalSegments.values.sum().coerceAtLeast(1)
-            aggBytes = maxOf(currentBytes, tracker.committedBytes.values.sum())
+            doneSegs = tracker.expectedTracks.sumOf { t ->
+                maxOf(tracker.committedSegments[t] ?: 0, tracker.finishedSegments[t] ?: 0)
+            }.coerceIn(0, totSegs)
+            aggBytes = maxOf(currentBytes, tracker.liveBytesDownloaded.get(), tracker.committedBytes.values.sum())
             allExpectedComplete = tracker.completedTracks.containsAll(tracker.expectedTracks)
             rawRatio = if (totalDur > 0.0) {
                 (doneDur / totalDur).toFloat().coerceIn(0f, 1f)
             } else {
                 (doneSegs.toFloat() / totSegs.toFloat()).coerceIn(0f, 1f)
+            }
+
+            // Duration-weighted bitrate total estimate for live HLS progress + ETA
+            val finBytesTotal = tracker.expectedTracks.sumOf { t ->
+                maxOf(tracker.committedBytes[t] ?: 0L, tracker.finishedBytes[t] ?: 0L)
+            }
+            val finDurTotal = tracker.expectedTracks.sumOf { t ->
+                maxOf(tracker.committedDurationSec[t] ?: 0.0, tracker.finishedDurationSec[t] ?: 0.0)
+            }
+            estTotalBytes = when {
+                allExpectedComplete && aggBytes > 0L -> aggBytes
+                doneSegs >= 3 && finDurTotal > 1.0 && totalDur > 0.0 && finBytesTotal > 0L -> {
+                    val projected = ((finBytesTotal.toDouble() / finDurTotal) * totalDur).toLong()
+                    maxOf(projected, aggBytes)
+                }
+                else -> 0L
             }
         }
 
@@ -2021,9 +2065,12 @@ class OfflineDownloadEngine(
         val ceiling = (videoStageCeilingProvider?.invoke(episodeKey) ?: 0.92f).coerceIn(0.70f, 0.96f)
         val rawClamped = if (allExpectedComplete) rawRatio else rawRatio.coerceAtMost(0.99f)
         val clampedRatio = (rawClamped * ceiling).coerceIn(0f, ceiling)
-        // Never guess HLS total byte size mid-download; UI shows downloaded MB · fetched/total segs · % cleanly
-        val estTotalBytes = if (allExpectedComplete && aggBytes > 0L) aggBytes else 0L
-        val computedEtaSecs = -1L
+        val liveSpeed = tracker.speedMeter.currentSpeedBps()
+        val computedEtaSecs = if (estTotalBytes > aggBytes && liveSpeed > 4_096L) {
+            (estTotalBytes - aggBytes) / liveSpeed
+        } else {
+            -1L
+        }
 
         val emitted = generationTracker.withCurrentGeneration(episodeKey, originatingGen) {
             val meta = episodesByKey[episodeKey]
@@ -2617,6 +2664,165 @@ class OfflineDownloadEngine(
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
     }
 
+    private data class ParallelDirectResult(
+        val totalBytes: Long,
+        val contentType: String,
+        val contentDisposition: String,
+        val headBytes: ByteArray,
+        val headLen: Int
+    )
+
+    private suspend fun tryParallelDirectRangeDownload(
+        clean: String,
+        url: String,
+        directHeaders: Map<String, String>,
+        partFile: File,
+        meta: EpisodeDownloadMeta?,
+        effectiveGen: Long
+    ): ParallelDirectResult? {
+        var totalSize = -1L
+        var cType = ""
+        var cDisp = ""
+        val probeOk = runCatching {
+            MediaHttpClient.openDirectStream(
+                url = url,
+                headers = directHeaders + ("Range" to "bytes=0-0"),
+                resumeFrom = 0L,
+                allowLocalTest = allowLocalTestUrls
+            ) { resp, _ ->
+                if (resp.code != 206) return@openDirectStream false
+                cType = resp.header("Content-Type")?.lowercase().orEmpty()
+                cDisp = resp.header("Content-Disposition")?.lowercase().orEmpty()
+                if (cType.contains("text/html") || cType.contains("application/json") || cType.contains("dash+xml")) {
+                    return@openDirectStream false
+                }
+                val parsed = MediaHttpClient.parseAndValidateResumeContentRange(resp.header("Content-Range"), 0L)
+                val tot = parsed?.total ?: -1L
+                if (tot <= 10L * 1024L * 1024L) return@openDirectStream false
+                totalSize = tot
+                true
+            }
+        }.getOrDefault(false)
+        if (!probeOk || totalSize <= 0L) return null
+
+        val chunkWorkers = DownloadSpeedTier.fromWorkerCount(configuredWorkerCount).videoWorkers.coerceIn(2, 4)
+        val chunkSize = (totalSize + chunkWorkers - 1L) / chunkWorkers
+        val speedMeter = EpisodeSpeedMeter()
+        val downloaded = AtomicLong(0L)
+        val lastEmitMs = AtomicLong(0L)
+        val headBytes = ByteArray(16)
+        val headLen = AtomicInteger(0)
+        val abort = AtomicInteger(0)
+
+        return try {
+            FileChannel.open(partFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { ch ->
+                val jobs = (0 until chunkWorkers).mapNotNull { chunkIdx ->
+                    val start = chunkIdx.toLong() * chunkSize
+                    if (start >= totalSize) return@mapNotNull null
+                    val end = minOf(totalSize - 1L, start + chunkSize - 1L)
+                    val expectedLen = end - start + 1L
+                    scope.async(Dispatchers.IO) {
+                        var chunkDone = false
+                        var chunkAttempt = 0
+                        while (chunkAttempt < 3 && !chunkDone && abort.get() == 0 && isGenerationCurrent(clean, effectiveGen)) {
+                            chunkAttempt++
+                            try {
+                                MediaHttpClient.openDirectStream(
+                                    url = url,
+                                    headers = directHeaders + ("Range" to "bytes=$start-$end"),
+                                    resumeFrom = 0L,
+                                    allowLocalTest = allowLocalTestUrls
+                                ) { resp, _ ->
+                                    if (resp.code != 206) throw java.io.IOException("Expected 206 for range $start-$end, got ${resp.code}")
+                                    val body = resp.body ?: throw java.io.IOException("Empty body")
+                                    val buf = ByteArray(64 * 1024)
+                                    var pos = start
+                                    var writtenChunk = 0L
+                                    body.byteStream().use { inp ->
+                                        while (currentCoroutineContext().isActive && abort.get() == 0) {
+                                            val n = inp.read(buf)
+                                            if (n <= 0) break
+                                            if (start == 0L && headLen.get() < headBytes.size) {
+                                                val take = minOf(n, headBytes.size - headLen.get())
+                                                System.arraycopy(buf, 0, headBytes, headLen.get(), take)
+                                                headLen.addAndGet(take)
+                                            }
+                                            var bufOff = 0
+                                            while (bufOff < n) {
+                                                val w = ch.write(ByteBuffer.wrap(buf, bufOff, n - bufOff), pos + bufOff)
+                                                bufOff += w
+                                            }
+                                            pos += n
+                                            writtenChunk += n
+                                            val totalNow = downloaded.addAndGet(n.toLong())
+                                            speedMeter.recordBytes(n.toLong())
+                                            val now = System.currentTimeMillis()
+                                            val prevEmit = lastEmitMs.get()
+                                            if (now - prevEmit >= 350L && lastEmitMs.compareAndSet(prevEmit, now)) {
+                                                val speed = speedMeter.currentSpeedBps()
+                                                val frac = (totalNow.toFloat() / totalSize.toFloat()).coerceIn(0.01f, 0.99f)
+                                                val eta = if (totalSize > totalNow && speed > 0L) (totalSize - totalNow) / speed else -1L
+                                                generationTracker.withCurrentGeneration(clean, effectiveGen) {
+                                                    publishProgressState(
+                                                        DownloadProgressState(
+                                                            episodeKey = clean,
+                                                            slug = meta?.slug.orEmpty(),
+                                                            title = meta?.title.orEmpty(),
+                                                            ep = meta?.ep ?: "1",
+                                                            lang = meta?.lang ?: "sub",
+                                                            server = meta?.server ?: "EXT",
+                                                            watchUrl = meta?.watchUrl.orEmpty(),
+                                                            posterUrl = meta?.posterUrl.orEmpty(),
+                                                            status = DownloadStatus.DOWNLOADING,
+                                                            progress = frac,
+                                                            fetchedSegments = (frac * 100f).toInt().coerceIn(1, 99),
+                                                            totalSegments = 100,
+                                                            downloadedBytes = totalNow,
+                                                            totalBytes = totalSize,
+                                                            speedBytesPerSec = speed,
+                                                            etaSeconds = eta,
+                                                            updatedAtMs = now
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (writtenChunk != expectedLen) {
+                                        throw java.io.IOException("Short range chunk $writtenChunk/$expectedLen")
+                                    }
+                                    chunkDone = true
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                if (chunkAttempt >= 3) {
+                                    abort.set(1)
+                                    throw java.io.IOException("Parallel range chunk $chunkIdx failed")
+                                }
+                                delay(500L * chunkAttempt)
+                            }
+                        }
+                        if (!chunkDone) error("Chunk $chunkIdx incomplete")
+                    }
+                }
+                jobs.awaitAll()
+            }
+            if (abort.get() != 0 || partFile.length() != totalSize) {
+                runCatching { partFile.delete() }
+                null
+            } else {
+                logger.log("DL", "Parallel Range ($chunkWorkers workers) completed direct stream: ${totalSize / (1024 * 1024)} MB")
+                ParallelDirectResult(totalSize, cType, cDisp, headBytes, headLen.get())
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            runCatching { partFile.delete() }
+            null
+        }
+    }
+
     fun enqueueDirectFileDownload(
         episodeKey: String,
         url: String,
@@ -2710,6 +2916,25 @@ class OfflineDownloadEngine(
                         if (!k.equals("User-Agent", ignoreCase = true) && !k.equals("Range", ignoreCase = true)) {
                             put(k, v)
                         }
+                    }
+                }
+                // Try parallel byte-range chunking for fresh >10 MB direct files when server supports Accept-Ranges: bytes
+                if (totalRead == 0L) {
+                    val parallelResult = tryParallelDirectRangeDownload(
+                        clean = clean,
+                        url = url,
+                        directHeaders = directHeaders,
+                        partFile = partFile,
+                        meta = meta,
+                        effectiveGen = effectiveGen
+                    )
+                    if (parallelResult != null) {
+                        contentLen = parallelResult.totalBytes
+                        totalRead = parallelResult.totalBytes
+                        lastCType = parallelResult.contentType
+                        lastCDisp = parallelResult.contentDisposition
+                        headLen = parallelResult.headBytes.copyInto(headBytes).let { parallelResult.headLen }
+                        completedTransfer = true
                     }
                 }
                 while (attempt < maxAttempts && !completedTransfer) {
