@@ -1032,7 +1032,7 @@ class MainActivity : FragmentActivity() {
         val barrier = CaptureBarrierSession(
             episodeKey = episodeKey,
             generation = myGen,
-            downloadAllAudio = activeSettings.downloadAllAudio
+            downloadAllAudio = hlsPrefetchEngine.effectiveDownloadAllAudio(episodeKey)
         )
         activeCaptureBarrier = barrier
         val startedAtMs = android.os.SystemClock.elapsedRealtime()
