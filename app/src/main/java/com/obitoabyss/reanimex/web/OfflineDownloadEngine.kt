@@ -7,6 +7,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.obitoabyss.reanimex.data.DebugLogger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -144,6 +145,17 @@ class OfflineDownloadEngine(
     private val loggedAlreadyPackedKeys = ConcurrentHashMap.newKeySet<String>()
     private val generationTracker = EpisodeGenerationTracker()
     private val trackTrackerStore = EpisodeTrackTrackerStore(generationTracker)
+
+    private fun detachJobsForGenerationLocked(cleanKey: String, targetGen: Long): List<Job> {
+        val detached = ArrayList<Job>(3)
+        listOf("$cleanKey|video", "$cleanKey|audio", "$cleanKey|direct").forEach { k ->
+            val entry = activeTrackJobs[k]
+            if (entry != null && entry.generation == targetGen && activeTrackJobs.remove(k, entry)) {
+                detached.add(entry.job)
+            }
+        }
+        return detached
+    }
 
     private fun detachStaleJobsLocked(cleanKey: String, keepGeneration: Long?): List<Job> {
         val detached = ArrayList<Job>(3)
@@ -300,10 +312,23 @@ class OfflineDownloadEngine(
         data class Failed(val reason: String) : SegmentWriteResult()
     }
 
+    private val initialLoadComplete = CompletableDeferred<Unit>()
+
+    fun isReady(): Boolean = initialLoadComplete.isCompleted
+
+    suspend fun awaitReady() = initialLoadComplete.await()
+
+    fun isEpisodeActivelyDownloading(episodeKey: String): Boolean =
+        episodeKey.trim().let { it.isNotBlank() && isAnyTrackRunning(it) }
+
     init {
         scope.launch {
-            loadAllFromDisk()
-            publishEpisodesSnapshot()
+            try {
+                loadAllFromDisk()
+                publishEpisodesSnapshot()
+            } finally {
+                initialLoadComplete.complete(Unit)
+            }
         }
     }
 
@@ -771,7 +796,14 @@ class OfflineDownloadEngine(
         val dir = existingEpisodeDirFor(clean)
         val mkv = File(dir, "episode.mkv")
         val mp4 = File(dir, "episode.mp4")
-        return (mkv.exists() && mkv.length() > 64 * 1024L) || (mp4.exists() && mp4.length() > 64 * 1024L)
+        val fmp4Master = File(dir, "master_fmp4.m3u8")
+        val fmp4Video = File(dir, "video_fmp4.m3u8")
+        val vidMp4 = File(dir, "video.mp4")
+        return (mkv.exists() && mkv.length() > 64 * 1024L) ||
+            (mp4.exists() && mp4.length() > 64 * 1024L) ||
+            (fmp4Master.exists() && fmp4Master.length() > 20L) ||
+            (fmp4Video.exists() && fmp4Video.length() > 20L) ||
+            (vidMp4.exists() && vidMp4.length() > 64 * 1024L)
     }
 
     fun deletePartialDirectFile(episodeKey: String) {
@@ -1277,7 +1309,36 @@ class OfflineDownloadEngine(
         }
 
         // Dedicated sequential writer: streams pre-decrypted, TS-aligned segments contiguously!
+        val byteRangeLogFile = File(dir, "${trackPrefix}_byteranges.tsv")
         val byteRanges = ArrayList<Triple<Long, Long, Double>>()
+        if (startIdx == 0) {
+            runCatching { byteRangeLogFile.delete() }
+        } else if (!manifest.isAudioTrack && byteRangeLogFile.exists()) {
+            runCatching {
+                val restored = ArrayList<Triple<Long, Long, Double>>(startIdx)
+                byteRangeLogFile.forEachLine(Charsets.UTF_8) { ln ->
+                    val parts = ln.split('\t')
+                    if (parts.size == 4) {
+                        val sIdx = parts[0].toIntOrNull()
+                        val off = parts[1].toLongOrNull()
+                        val len = parts[2].toLongOrNull()
+                        val dur = parts[3].toDoubleOrNull()
+                        if (sIdx != null && sIdx < startIdx && off != null && len != null && dur != null && off + len <= initialBytes) {
+                            restored.add(Triple(off, len, dur))
+                        }
+                    }
+                }
+                if (restored.size == startIdx) {
+                    byteRanges.addAll(restored)
+                    byteRangeLogFile.writeText(
+                        restored.mapIndexed { rIdx, (off, len, dur) -> "$rIdx\t$off\t$len\t$dur\n" }.joinToString(""),
+                        Charsets.UTF_8
+                    )
+                } else {
+                    byteRangeLogFile.delete()
+                }
+            }
+        }
         val writerJob = scope.launch(writerDispatcher) {
             trackMutexFor(jobKey).withLock {
                 if (!isActive || !isGenerationCurrent(cleanKey, originatingGen) || !dir.exists()) {
@@ -1286,6 +1347,9 @@ class OfflineDownloadEngine(
                 }
                 var currentOffset = initialBytes
                 var committedDur = resumedDur
+                val brOut = if (!manifest.isAudioTrack && (startIdx == 0 || byteRanges.size == startIdx)) {
+                    runCatching { FileOutputStream(byteRangeLogFile, startIdx > 0).bufferedWriter(Charsets.UTF_8) }.getOrNull()
+                } else null
                 try {
                 val fos = FileOutputStream(partFile, /* append = */ startIdx > 0)
                 BufferedOutputStream(fos, 256 * 1024).use { out ->
@@ -1345,6 +1409,7 @@ class OfflineDownloadEngine(
                             is SegmentWriteResult.Written -> {
                                 val segDur = seg.durationSec.coerceIn(0.5, 60.0)
                                 byteRanges.add(Triple(currentOffset, writeRes.bytes, segDur))
+                                runCatching { brOut?.write("$idx\t$currentOffset\t${writeRes.bytes}\t$segDur\n") }
                                 currentOffset += writeRes.bytes
                                 bytesWritten.set(currentOffset)
                                 committedDur += segDur
@@ -1410,6 +1475,8 @@ class OfflineDownloadEngine(
                     if (isActive && isGenerationCurrent(cleanKey, originatingGen) && dir.exists()) {
                         fatalError.set("I/O error writing $trackPrefix: ${ioe.message}")
                     }
+                } finally {
+                    runCatching { brOut?.flush(); brOut?.close() }
                 }
             }
         }
@@ -1451,12 +1518,13 @@ class OfflineDownloadEngine(
                 deleteTempOnReject = false
             ) {
                 runCatching { tmpDir.deleteRecursively() }
-                if (!manifest.isAudioTrack && startIdx == 0 && byteRanges.isNotEmpty()) {
+                if (!manifest.isAudioTrack && byteRanges.isNotEmpty()) {
                     writeByteRangeIndex(dir, tmpFinal, byteRanges)
                 }
-                val finalBytes = computeEpisodeDirBytes(dir)
+                runCatching { byteRangeLogFile.delete() }
+                val finalTrackBytes = tmpFinal.length().coerceAtLeast(bytesWritten.get())
                 persistContiguousCheckpoint(
-                    cleanKey, trackPrefix, totalSegs - 1, finalBytes, manifest.fingerprint, totalSegs, manifest.isAudioTrack, isComplete = true, originatingGen = originatingGen
+                    cleanKey, trackPrefix, totalSegs - 1, finalTrackBytes, manifest.fingerprint, totalSegs, manifest.isAudioTrack, isComplete = true, originatingGen = originatingGen
                 )
                 synchronized(tracker) {
                     tracker.completedTracks.add(trackPrefix)
@@ -1492,112 +1560,165 @@ class OfflineDownloadEngine(
         originatingGen: Long = 0L
     ) {
         val segments = manifest.segments
+        val totalSegs = segments.size
         val localSegs = ArrayList<Fmp4TrackAssembler.LocalFmp4Segment>(segments.size)
-        var committedDur = 0.0
-        var totalBytesAcc = 0L
+        val initCacheLock = Mutex()
+        val speedTier = DownloadSpeedTier.fromWorkerCount(configuredWorkerCount)
+        val desiredWorkers = speedTier.workersForTrack(isAudioTrack = manifest.isAudioTrack, usesLocalExtProxy = false)
+        val workerCount = minOf(desiredWorkers, totalSegs.coerceAtLeast(1))
+        val initFilesBySeg = arrayOfNulls<File>(totalSegs)
+        val fragFilesBySeg = arrayOfNulls<File>(totalSegs)
+        val segmentFailures = ConcurrentHashMap<Int, String>()
+        val abortFlag = AtomicInteger(0)
+        val nextFetchIdx = AtomicInteger(0)
 
-        for ((idx, seg) in segments.withIndex()) {
-            if (!currentCoroutineContext().isActive) return
-            if (seg.isGap) continue
+        fun recordFmp4NetworkBytes(delta: Long) {
+            tracker.speedMeter.recordBytes(delta)
+        }
 
-            // 1. Download & validate deduplicated #EXT-X-MAP init section if present
-            val initFile: File? = seg.initMap?.let { mapSpec ->
-                val targetInit = Fmp4TrackAssembler.initFileFor(dir, mapSpec)
-                if (!targetInit.exists() || targetInit.length() < 8L) {
-                    val tmpInit = File(tmpDir, "init_${mapSpec.cacheIdentity()}.tmp")
-                    val req = MediaHttpClient.HttpRequest(
-                        url = mapSpec.uri,
-                        headers = safeHeaders,
-                        byteRangeStart = mapSpec.byteRange?.start,
-                        byteRangeEnd = mapSpec.byteRange?.endInclusive,
-                        isBinaryMedia = true,
-                        allowLocalTest = allowLocalTestUrls,
-                        callTimeoutMs = 90_000L
-                    )
-                    val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
-                    if (fetchRes !is MediaHttpClient.FetchResult.Success) {
-                        runCatching { tmpInit.delete() }
-                        emitTrackFailure(cleanKey, manifest, "Failed to fetch fMP4 init map: $fetchRes", originatingGen)
-                        return
-                    }
-                    val decInit = decryptIfNeeded(cleanKey, dir, tmpDir, keySuffix, mapSpec.encryption, seg.mediaSequence, tmpInit, safeHeaders)
-                        .getOrElse {
-                            runCatching { tmpInit.delete() }
-                            emitTrackFailure(cleanKey, manifest, "Failed to decrypt fMP4 init map: ${it.message}", originatingGen)
-                            return
+        val completedFragCount = AtomicInteger(0)
+        val totalBytesCounter = AtomicLong(0L)
+        val workers = List(workerCount) {
+            scope.async {
+                while (isActive && abortFlag.get() == 0 && isGenerationCurrent(cleanKey, originatingGen)) {
+                    val idx = nextFetchIdx.getAndIncrement()
+                    if (idx >= totalSegs) break
+                    val seg = segments[idx]
+                    if (seg.isGap) continue
+
+                    // 1. Download & validate deduplicated #EXT-X-MAP init section if present
+                    val initFile: File? = seg.initMap?.let { mapSpec ->
+                        initCacheLock.withLock {
+                            val targetInit = Fmp4TrackAssembler.initFileFor(dir, mapSpec)
+                            if (!targetInit.exists() || targetInit.length() < 8L) {
+                                val tmpInit = File(tmpDir, "init_${mapSpec.cacheIdentity()}.tmp")
+                                val req = MediaHttpClient.HttpRequest(
+                                    url = mapSpec.uri,
+                                    headers = safeHeaders,
+                                    byteRangeStart = mapSpec.byteRange?.start,
+                                    byteRangeEnd = mapSpec.byteRange?.endInclusive,
+                                    isBinaryMedia = true,
+                                    allowLocalTest = allowLocalTestUrls,
+                                    callTimeoutMs = 90_000L,
+                                    onBytesRead = { delta -> recordFmp4NetworkBytes(delta) }
+                                )
+                                val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
+                                if (fetchRes !is MediaHttpClient.FetchResult.Success) {
+                                    runCatching { tmpInit.delete() }
+                                    segmentFailures[idx] = "Failed to fetch fMP4 init map: $fetchRes"
+                                    abortFlag.set(1)
+                                    return@withLock null
+                                }
+                                val decInit = decryptIfNeeded(cleanKey, dir, tmpDir, keySuffix, mapSpec.encryption, seg.mediaSequence, tmpInit, safeHeaders)
+                                    .getOrElse {
+                                        runCatching { tmpInit.delete() }
+                                        segmentFailures[idx] = "Failed to decrypt fMP4 init map: ${it.message}"
+                                        abortFlag.set(1)
+                                        return@withLock null
+                                    }
+                                val vRes = IsoBmffValidator.validateInitSection(decInit)
+                                if (vRes !is IsoBmffValidator.ValidationResult.Valid) {
+                                    runCatching { decInit.delete(); tmpInit.delete() }
+                                    segmentFailures[idx] = "Invalid fMP4 init map: ${(vRes as IsoBmffValidator.ValidationResult.Invalid).reason}"
+                                    abortFlag.set(1)
+                                    return@withLock null
+                                }
+                                if (!decInit.renameTo(targetInit)) {
+                                    decInit.copyTo(targetInit, overwrite = true)
+                                    decInit.delete()
+                                }
+                                if (tmpInit != decInit) runCatching { tmpInit.delete() }
+                            }
+                            targetInit
                         }
-                    val vRes = IsoBmffValidator.validateInitSection(decInit)
-                    if (vRes !is IsoBmffValidator.ValidationResult.Valid) {
-                        runCatching { decInit.delete(); tmpInit.delete() }
-                        emitTrackFailure(cleanKey, manifest, "Invalid fMP4 init map: ${(vRes as IsoBmffValidator.ValidationResult.Invalid).reason}", originatingGen)
-                        return
                     }
-                    if (!decInit.renameTo(targetInit)) {
-                        decInit.copyTo(targetInit, overwrite = true)
-                        decInit.delete()
-                    }
-                    if (tmpInit != decInit) runCatching { tmpInit.delete() }
-                }
-                targetInit
-            }
+                    if (abortFlag.get() != 0 || segmentFailures.containsKey(idx)) break
+                    initFilesBySeg[idx] = initFile
 
-            // 2. Download, decrypt & validate media fragment
-            val fragDest = Fmp4TrackAssembler.fragmentFileFor(dir, trackPrefix, idx)
-            if (!fragDest.exists() || fragDest.length() < 8L) {
-                val tmpFrag = File(tmpDir, "frag_$idx.tmp")
-                val req = MediaHttpClient.HttpRequest(
-                    url = seg.url,
-                    headers = safeHeaders,
-                    byteRangeStart = seg.byteRange?.start,
-                    byteRangeEnd = seg.byteRange?.endInclusive,
-                    isBinaryMedia = true,
-                    allowLocalTest = allowLocalTestUrls,
-                    callTimeoutMs = 90_000L
-                )
-                val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
-                if (fetchRes !is MediaHttpClient.FetchResult.Success) {
-                    runCatching { tmpFrag.delete() }
-                    emitTrackFailure(cleanKey, manifest, "fMP4 fragment #$idx fetch failed: $fetchRes", originatingGen)
-                    return
-                }
-                val decFrag = decryptIfNeeded(cleanKey, dir, tmpDir, keySuffix, seg.encryption, seg.mediaSequence, tmpFrag, safeHeaders)
-                    .getOrElse {
-                        runCatching { tmpFrag.delete() }
-                        emitTrackFailure(cleanKey, manifest, "fMP4 fragment #$idx decrypt failed: ${it.message}", originatingGen)
-                        return
+                    // 2. Download, decrypt & validate media fragment
+                    val fragDest = Fmp4TrackAssembler.fragmentFileFor(dir, trackPrefix, idx)
+                    if (!fragDest.exists() || fragDest.length() < 8L) {
+                        val tmpFrag = File(tmpDir, "frag_$idx.tmp")
+                        val req = MediaHttpClient.HttpRequest(
+                            url = seg.url,
+                            headers = safeHeaders,
+                            byteRangeStart = seg.byteRange?.start,
+                            byteRangeEnd = seg.byteRange?.endInclusive,
+                            isBinaryMedia = true,
+                            allowLocalTest = allowLocalTestUrls,
+                            callTimeoutMs = 90_000L,
+                            onBytesRead = { delta -> recordFmp4NetworkBytes(delta) }
+                        )
+                        val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
+                        if (fetchRes !is MediaHttpClient.FetchResult.Success) {
+                            runCatching { tmpFrag.delete() }
+                            segmentFailures[idx] = "fMP4 fragment #$idx fetch failed: $fetchRes"
+                            abortFlag.set(1)
+                            break
+                        }
+                        val decFrag = decryptIfNeeded(cleanKey, dir, tmpDir, keySuffix, seg.encryption, seg.mediaSequence, tmpFrag, safeHeaders)
+                            .getOrElse {
+                                runCatching { tmpFrag.delete() }
+                                segmentFailures[idx] = "fMP4 fragment #$idx decrypt failed: ${it.message}"
+                                abortFlag.set(1)
+                                break
+                            }
+                        val vRes = IsoBmffValidator.validateMediaFragment(decFrag)
+                        if (vRes !is IsoBmffValidator.ValidationResult.Valid) {
+                            runCatching { decFrag.delete(); tmpFrag.delete() }
+                            segmentFailures[idx] = "Invalid fMP4 fragment #$idx: ${(vRes as IsoBmffValidator.ValidationResult.Invalid).reason}"
+                            abortFlag.set(1)
+                            break
+                        }
+                        if (!decFrag.renameTo(fragDest)) {
+                            decFrag.copyTo(fragDest, overwrite = true)
+                            decFrag.delete()
+                        }
+                        if (tmpFrag != decFrag) runCatching { tmpFrag.delete() }
                     }
-                val vRes = IsoBmffValidator.validateMediaFragment(decFrag)
-                if (vRes !is IsoBmffValidator.ValidationResult.Valid) {
-                    runCatching { decFrag.delete(); tmpFrag.delete() }
-                    emitTrackFailure(cleanKey, manifest, "Invalid fMP4 fragment #$idx: ${(vRes as IsoBmffValidator.ValidationResult.Invalid).reason}", originatingGen)
-                    return
+                    fragFilesBySeg[idx] = fragDest
+                    val totalNow = totalBytesCounter.addAndGet(fragDest.length())
+                    val doneNow = completedFragCount.incrementAndGet()
+                    trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
+                        t.committedDurationSec[trackPrefix] = (t.committedDurationSec[trackPrefix] ?: 0.0) + seg.durationSec
+                        t.committedSegments[trackPrefix] = doneNow
+                        t.committedBytes[trackPrefix] = totalNow
+                    }
+                    emitCommittedProgress(cleanKey, tracker, totalNow, force = false, originatingGen = originatingGen)
                 }
-                if (!decFrag.renameTo(fragDest)) {
-                    decFrag.copyTo(fragDest, overwrite = true)
-                    decFrag.delete()
-                }
-                if (tmpFrag != decFrag) runCatching { tmpFrag.delete() }
             }
+        }
+        try {
+            workers.awaitAll()
+        } catch (ce: CancellationException) {
+            abortFlag.set(1)
+            workers.forEach { it.cancel() }
+            throw ce
+        }
+        if (!currentCoroutineContext().isActive || !isGenerationCurrent(cleanKey, originatingGen)) return
 
-            totalBytesAcc += fragDest.length()
+        val firstErr = segmentFailures.entries.minByOrNull { it.key }?.value
+        if (firstErr != null) {
+            emitTrackFailure(cleanKey, manifest, firstErr, originatingGen)
+            return
+        }
+
+        var committedDur = 0.0
+        for ((idx, seg) in segments.withIndex()) {
+            if (seg.isGap) continue
+            val fragDest = fragFilesBySeg[idx] ?: Fmp4TrackAssembler.fragmentFileFor(dir, trackPrefix, idx)
             committedDur += seg.durationSec
             localSegs.add(
                 Fmp4TrackAssembler.LocalFmp4Segment(
                     index = idx,
                     file = fragDest,
                     durationSec = seg.durationSec,
-                    initMapFile = initFile,
+                    initMapFile = initFilesBySeg[idx],
                     isDiscontinuity = seg.isDiscontinuity
                 )
             )
-            if (!trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
-                t.committedDurationSec[trackPrefix] = committedDur
-                t.committedSegments[trackPrefix] = idx + 1
-            }) {
-                return
-            }
-            emitCommittedProgress(cleanKey, tracker, totalBytesAcc, force = false, originatingGen = originatingGen)
         }
+        val totalBytesAcc = totalBytesCounter.get()
 
         val finalized = generationTracker.withCurrentGeneration(cleanKey, originatingGen) {
             val localPl = File(dir, "${trackPrefix}_fmp4.m3u8")
@@ -1613,11 +1734,14 @@ class OfflineDownloadEngine(
                 Fmp4TrackAssembler.writeLocalMasterPlaylist(File(dir, "master_fmp4.m3u8"), vidPl, audPl)
             }
             runCatching { tmpDir.deleteRecursively() }
+            val trackBytes = totalBytesAcc.coerceAtLeast(localPl.length())
             persistContiguousCheckpoint(
-                cleanKey, trackPrefix, segments.size - 1, computeEpisodeDirBytes(dir), manifest.fingerprint, segments.size, manifest.isAudioTrack, isComplete = true, originatingGen = originatingGen
+                cleanKey, trackPrefix, segments.size - 1, trackBytes, manifest.fingerprint, segments.size, manifest.isAudioTrack, isComplete = true, originatingGen = originatingGen
             )
             synchronized(tracker) {
                 tracker.completedTracks.add(trackPrefix)
+                tracker.committedDurationSec[trackPrefix] = committedDur
+                tracker.committedSegments[trackPrefix] = totalSegs
             }
             true
         } ?: false
@@ -1935,8 +2059,15 @@ class OfflineDownloadEngine(
 
     private fun emitTrackFailure(episodeKey: String, manifest: NormalizedTrackManifest, reason: String, originatingGen: Long) {
         val clean = episodeKey.trim()
+        var jobsToCancel: List<Job> = emptyList()
         val failedGen = generationTracker.withCurrentGeneration(clean, originatingGen) { effectiveGen ->
+            jobsToCancel = detachJobsForGenerationLocked(clean, effectiveGen)
             val m = episodesByKey[clean]
+            if (m != null && m.isDownloading) {
+                val updated = m.copy(isDownloading = false)
+                episodesByKey[clean] = updated
+                saveEpisodeMetaLocked(clean, updated)
+            }
             val prev = _progressMap.value[clean]
             publishProgressState(
                 (prev ?: DownloadProgressState(
@@ -1958,6 +2089,7 @@ class OfflineDownloadEngine(
             )
             effectiveGen
         } ?: return
+        jobsToCancel.forEach { it.cancel() }
         publishEpisodesSnapshot()
         onEpisodeStatusChanged?.invoke(clean, DownloadStatus.FAILED, reason, failedGen)
     }
@@ -2334,8 +2466,8 @@ class OfflineDownloadEngine(
             val files = dir.listFiles().orEmpty()
             val tsAudioCount = files.count { f ->
                 f.isFile && f.length() > 16 * 1024L &&
-                    (f.name == "audio.ts" || (f.name.startsWith("audio_") && f.name.endsWith(".ts")) ||
-                     (f.name.startsWith("extra_audio") && f.name.endsWith(".ts")))
+                    (f.name == "audio.ts" ||
+                        ((f.name.startsWith("audio_") || f.name.startsWith("extra_audio")) && f.name.endsWith(".ts")))
             }
             if (tsAudioCount > count) count = tsAudioCount
             val meta = readMetaJson(dir)
