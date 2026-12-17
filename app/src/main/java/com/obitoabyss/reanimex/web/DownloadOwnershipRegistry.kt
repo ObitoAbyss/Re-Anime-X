@@ -46,6 +46,160 @@ data class TrackKey(
  * Per-(episode, generation) expected-track progress & completion state.
  * Keyed strictly by [TrackKey] so stale generation cleanup can never delete a newer generation's state.
  */
+/**
+ * Simplified 5-tier download speed presets shared across Settings UI, SitePrefs,
+ * OfflineDownloadEngine, and HlsPrefetchEngine.
+ * Separates video vs. audio worker budgets so audio tracks never starve video segments,
+ * and safely caps localhost extension proxy tracks to prevent local socket contention.
+ */
+enum class DownloadSpeedTier(
+    val workerValue: Int,
+    val label: String,
+    val videoWorkers: Int,
+    val audioWorkers: Int,
+    val description: String
+) {
+    NORMAL(
+        workerValue = 4,
+        label = "Normal",
+        videoWorkers = 4,
+        audioWorkers = 2,
+        description = "4 video + 2 audio workers · Battery & data friendly"
+    ),
+    FAST(
+        workerValue = 8,
+        label = "Fast",
+        videoWorkers = 8,
+        audioWorkers = 3,
+        description = "8 video + 3 audio workers · Balanced everyday speed"
+    ),
+    MAX(
+        workerValue = 12,
+        label = "Max",
+        videoWorkers = 12,
+        audioWorkers = 4,
+        description = "12 video + 4 audio workers · Fast Wi-Fi & 5G"
+    ),
+    TURBO(
+        workerValue = 16,
+        label = "Turbo",
+        videoWorkers = 16,
+        audioWorkers = 4,
+        description = "16 video + 4 audio workers · High-speed parallel"
+    ),
+    TURBO_MAX(
+        workerValue = 20,
+        label = "Turbo Max",
+        videoWorkers = 20,
+        audioWorkers = 6,
+        description = "20 video + 6 audio workers · Maximum speed (some servers may rate-limit)"
+    );
+
+    fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {
+        val base = if (isAudioTrack) audioWorkers else videoWorkers
+        return if (usesLocalExtProxy) {
+            minOf(base, if (isAudioTrack) 3 else 6)
+        } else {
+            base
+        }
+    }
+
+    companion object {
+        val VALID_WORKER_VALUES: Set<Int> = entries.map { it.workerValue }.toSet()
+
+        fun fromWorkerCount(count: Int): DownloadSpeedTier = when {
+            count <= 4 -> NORMAL
+            count <= 8 -> FAST
+            count <= 12 -> MAX
+            count <= 16 -> TURBO
+            else -> TURBO_MAX
+        }
+    }
+}
+
+/**
+ * Thread-safe per-episode rolling-window network speed meter (2.0 s window across 20 x 100 ms buckets).
+ * Shared across all concurrent tracks (video + audio) of an episode so parallel tracks sum accurately
+ * instead of overwriting each other's speed, and decays cleanly to 0 B/s when network traffic stops.
+ */
+class EpisodeSpeedMeter(
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
+    private val lock = Any()
+    private val buckets = LongArray(NUM_BUCKETS)
+    private val bucketTicks = LongArray(NUM_BUCKETS) { Long.MIN_VALUE }
+    private var hasRecordedBytes = false
+    private var firstByteMs = 0L
+    private var lastByteMs = 0L
+
+    fun recordBytes(delta: Long) {
+        if (delta <= 0L) return
+        val nowMs = clockMs()
+        val tick = Math.floorDiv(nowMs, BUCKET_MS)
+        val slot = (((tick % NUM_BUCKETS) + NUM_BUCKETS) % NUM_BUCKETS).toInt()
+        synchronized(lock) {
+            if (!hasRecordedBytes) {
+                hasRecordedBytes = true
+                firstByteMs = nowMs
+            }
+            lastByteMs = nowMs
+            if (bucketTicks[slot] != tick) {
+                bucketTicks[slot] = tick
+                buckets[slot] = delta
+            } else {
+                buckets[slot] += delta
+            }
+        }
+    }
+
+    fun currentSpeedBps(): Long {
+        val nowMs = clockMs()
+        val curTick = Math.floorDiv(nowMs, BUCKET_MS)
+        val minTick = curTick - NUM_BUCKETS + 1L
+        synchronized(lock) {
+            if (!hasRecordedBytes) return 0L
+            if (nowMs - lastByteMs >= IDLE_ZERO_MS) return 0L
+            var total = 0L
+            for (i in 0 until NUM_BUCKETS) {
+                val t = bucketTicks[i]
+                if (t in minTick..curTick) {
+                    total += buckets[i]
+                }
+            }
+            if (total <= 0L) return 0L
+            val elapsedMs = (nowMs - firstByteMs + BUCKET_MS).coerceAtLeast(MIN_WINDOW_MS)
+            val windowMs = elapsedMs.coerceAtMost(WINDOW_MS)
+            return (total * 1000L) / windowMs
+        }
+    }
+
+    fun idleDurationMs(): Long {
+        val nowMs = clockMs()
+        synchronized(lock) {
+            if (!hasRecordedBytes) return 0L
+            return (nowMs - lastByteMs).coerceAtLeast(0L)
+        }
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            buckets.fill(0L)
+            bucketTicks.fill(Long.MIN_VALUE)
+            hasRecordedBytes = false
+            firstByteMs = 0L
+            lastByteMs = 0L
+        }
+    }
+
+    companion object {
+        const val BUCKET_MS = 100L
+        const val NUM_BUCKETS = 20
+        const val WINDOW_MS = BUCKET_MS * NUM_BUCKETS
+        const val MIN_WINDOW_MS = 250L
+        const val IDLE_ZERO_MS = 2_500L
+    }
+}
+
 class ExpectedTrackTracker(
     val expectedTracks: MutableSet<String> = LinkedHashSet(listOf("video")),
     val registeredTracks: MutableSet<String> = LinkedHashSet(),
@@ -54,7 +208,8 @@ class ExpectedTrackTracker(
     val totalDurationSec: MutableMap<String, Double> = LinkedHashMap(),
     val committedSegments: MutableMap<String, Int> = LinkedHashMap(),
     val totalSegments: MutableMap<String, Int> = LinkedHashMap(),
-    val committedBytes: MutableMap<String, Long> = LinkedHashMap()
+    val committedBytes: MutableMap<String, Long> = LinkedHashMap(),
+    val speedMeter: EpisodeSpeedMeter = EpisodeSpeedMeter()
 )
 
 /**

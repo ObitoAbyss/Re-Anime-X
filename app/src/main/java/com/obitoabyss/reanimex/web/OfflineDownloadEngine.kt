@@ -1177,34 +1177,16 @@ class OfflineDownloadEngine(
         val nextWriteIndex = AtomicInteger(startIdx)
         val nextFetchIndex = AtomicInteger(startIdx)
         val bytesWritten = AtomicLong(initialBytes)
-        val speedWindowBytes = AtomicLong(0L)
-        val lastSpeedCalcMs = AtomicLong(0L)
-        val smoothedSpeedBps = AtomicLong(0L)
-        val lastNetworkByteMs = AtomicLong(System.currentTimeMillis())
 
         fun recordNetworkBytes(delta: Long) {
-            if (delta <= 0L) return
-            val nowMs = System.currentTimeMillis()
-            lastNetworkByteMs.set(nowMs)
-            if (lastSpeedCalcMs.get() == 0L) {
-                lastSpeedCalcMs.compareAndSet(0L, nowMs - 250L)
-            }
-            val winBytes = speedWindowBytes.addAndGet(delta)
-            val prevMs = lastSpeedCalcMs.get()
-            val elapsedMs = nowMs - prevMs
-            if (elapsedMs >= 500L && lastSpeedCalcMs.compareAndSet(prevMs, nowMs)) {
-                speedWindowBytes.addAndGet(-winBytes)
-                val instBps = (winBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
-                val prevSpd = smoothedSpeedBps.get()
-                smoothedSpeedBps.set(if (prevSpd <= 0L) instBps else ((prevSpd * 3L + instBps * 2L) / 5L))
-            }
+            tracker.speedMeter.recordBytes(delta)
         }
 
         val fatalError = AtomicReference<String?>(null)
         val abortFlag = AtomicInteger(0)
         val segmentFailures = ConcurrentHashMap<Int, String>()
 
-        emitCommittedProgress(cleanKey, tracker, initialBytes, 0L, force = true, originatingGen = originatingGen)
+        emitCommittedProgress(cleanKey, tracker, initialBytes, force = true, originatingGen = originatingGen)
 
         logger.log("DL", "Stream-Append START ($trackPrefix): $cleanKey — $startIdx/$totalSegs")
 
@@ -1212,8 +1194,12 @@ class OfflineDownloadEngine(
         val usesLocalExtProxy = segments.firstOrNull { !it.isGap }?.url?.let { u ->
             runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(u)) }.getOrDefault(false)
         } ?: false
-        val maxWorkersForTrack = if (usesLocalExtProxy) 6 else 8
-        val workerCount = minOf(configuredWorkerCount.coerceIn(2, maxWorkersForTrack), (totalSegs - startIdx).coerceAtLeast(1))
+        val speedTier = DownloadSpeedTier.fromWorkerCount(configuredWorkerCount)
+        val desiredWorkers = speedTier.workersForTrack(
+            isAudioTrack = manifest.isAudioTrack,
+            usesLocalExtProxy = usesLocalExtProxy
+        )
+        val workerCount = minOf(desiredWorkers, (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
@@ -1331,13 +1317,7 @@ class OfflineDownloadEngine(
                             val nowWaitMs = System.currentTimeMillis()
                             if (nowWaitMs - lastStallEmitMs >= 500L) {
                                 lastStallEmitMs = nowWaitMs
-                                val idleNetMs = nowWaitMs - lastNetworkByteMs.get()
-                                if (idleNetMs >= 6_000L) {
-                                    smoothedSpeedBps.set(0L)
-                                    emitCommittedProgress(cleanKey, tracker, currentOffset, 0L, force = true, originatingGen = originatingGen)
-                                } else {
-                                    emitCommittedProgress(cleanKey, tracker, currentOffset, smoothedSpeedBps.get(), force = false, originatingGen = originatingGen)
-                                }
+                                emitCommittedProgress(cleanKey, tracker, currentOffset, force = false, originatingGen = originatingGen)
                             }
                             delay(20L)
                             continue
@@ -1380,7 +1360,7 @@ class OfflineDownloadEngine(
                                     abortFlag.set(1)
                                     break
                                 }
-                                emitCommittedProgress(cleanKey, tracker, currentOffset, smoothedSpeedBps.get(), force = false, originatingGen = originatingGen)
+                                emitCommittedProgress(cleanKey, tracker, currentOffset, force = false, originatingGen = originatingGen)
 
                                 if (idx % 12 == 0 || idx == totalSegs) {
                                     out.flush()
@@ -1616,7 +1596,7 @@ class OfflineDownloadEngine(
             }) {
                 return
             }
-            emitCommittedProgress(cleanKey, tracker, totalBytesAcc, 0L, force = false, originatingGen = originatingGen)
+            emitCommittedProgress(cleanKey, tracker, totalBytesAcc, force = false, originatingGen = originatingGen)
         }
 
         val finalized = generationTracker.withCurrentGeneration(cleanKey, originatingGen) {
@@ -1870,7 +1850,7 @@ class OfflineDownloadEngine(
             }
         } else {
             // Keep progress clamped <= 99% while sibling track (e.g., audio) is still expected/running
-            emitCommittedProgress(cleanKey, tracker, computeEpisodeDirBytes(dir), 0L, force = true, originatingGen = originatingGen)
+            emitCommittedProgress(cleanKey, tracker, computeEpisodeDirBytes(dir), force = true, originatingGen = originatingGen)
         }
     }
 
@@ -1878,7 +1858,6 @@ class OfflineDownloadEngine(
         episodeKey: String,
         tracker: ExpectedTrackTracker,
         currentBytes: Long,
-        speedBps: Long,
         force: Boolean,
         originatingGen: Long = 0L
     ) {
@@ -1942,7 +1921,7 @@ class OfflineDownloadEngine(
                     totalSegments = totSegs,
                     downloadedBytes = aggBytes,
                     totalBytes = estTotalBytes,
-                    speedBytesPerSec = speedBps,
+                    speedBytesPerSec = tracker.speedMeter.currentSpeedBps(),
                     etaSeconds = computedEtaSecs,
                     updatedAtMs = nowMs
                 )
@@ -2482,7 +2461,7 @@ class OfflineDownloadEngine(
     }
 
     companion object {
-        private const val WORKER_POOL_SIZE = 28
+        private const val WORKER_POOL_SIZE = 36
         private const val MIN_AHEAD_CHUNKS = 32
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
     }
@@ -2643,8 +2622,7 @@ class OfflineDownloadEngine(
 
                             val buf = ByteArray(64 * 1024)
                             var lastEmitMs = 0L
-                            val attemptStartMs = System.currentTimeMillis()
-                            val bytesAtAttemptStart = totalRead
+                            val directSpeedMeter = EpisodeSpeedMeter()
                             body.byteStream().use { inp ->
                                 BufferedOutputStream(FileOutputStream(partFile, isPartial), 64 * 1024).use { out ->
                                     while (currentCoroutineContext().isActive) {
@@ -2657,12 +2635,11 @@ class OfflineDownloadEngine(
                                         }
                                         out.write(buf, 0, n)
                                         totalRead += n
+                                        directSpeedMeter.recordBytes(n.toLong())
                                         val now = System.currentTimeMillis()
                                         if (now - lastEmitMs >= 350L) {
                                             lastEmitMs = now
-                                            val elapsedSec = ((now - attemptStartMs).coerceAtLeast(250L)) / 1000.0
-                                            val deltaBytes = (totalRead - bytesAtAttemptStart).coerceAtLeast(0L)
-                                            val speed = (deltaBytes / elapsedSec).toLong()
+                                            val speed = directSpeedMeter.currentSpeedBps()
                                             val frac = if (contentLen > 0L) (totalRead.toFloat() / contentLen.toFloat()).coerceIn(0.01f, 0.99f) else 0.5f
                                             val eta = if (contentLen > totalRead && speed > 0L) (contentLen - totalRead) / speed else -1L
                                             val stillActive = generationTracker.withCurrentGeneration(clean, effectiveGen) {

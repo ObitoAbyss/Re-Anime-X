@@ -72,7 +72,7 @@ object MediaHttpClient {
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
-                maxRequestsPerHost = 24
+                maxRequestsPerHost = 32
             })
             .followRedirects(false)
             .followSslRedirects(false)

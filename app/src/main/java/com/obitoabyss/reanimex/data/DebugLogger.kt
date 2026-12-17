@@ -154,10 +154,11 @@ class DebugLogger(context: Context? = null) {
     }
 
     fun writeExportBundleFile(): File? {
-        val dir = appContext?.cacheDir ?: return null
+        val baseDir = appContext?.cacheDir ?: return null
         return runCatching {
+            val logsDir = File(baseDir, "logs").apply { mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val out = File(dir, "ReAnimeX_DebugLog_$stamp.txt")
+            val out = File(logsDir, "ReAnimeX_DebugLog_$stamp.txt")
             out.writeText(exportText(), Charsets.UTF_8)
             out
         }.getOrNull()

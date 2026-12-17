@@ -1683,7 +1683,7 @@ class HlsPrefetchEngine(
         if (cacheReset) {
             logger.log("HLS", "Secondary audio fingerprint changed for '${manifest.name}' (${manifest.renditionId}); wiped stale tmp_audio cache")
         }
-        val workers = audioWorkerCount.coerceIn(4, 12)
+        val workers = audioWorkerCount.coerceIn(2, 6)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val firstFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val completedSegs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -2881,7 +2881,7 @@ class HlsPrefetchEngine(
         // this episode or when a completed MKV/MP4 already exists (online playback & Engine 1 buffer continue untouched).
         val allowEngine2 = epKey.isNotBlank() && (
             (fromBackground && (currentOwner == DownloadOwner.BUILTIN || currentOwner == DownloadOwner.NONE)) ||
-                (!fromBackground && !isExternalOwnerActive && !alreadyPackedMedia && (forceFull || isPinnedEp))
+                (!fromBackground && !isExternalOwnerActive && !alreadyPackedMedia && forceFull)
         )
         if (allowEngine2) {
             val effectiveGen = if (!fromBackground && resolvedGen <= 0L) {
@@ -2948,28 +2948,18 @@ class HlsPrefetchEngine(
 
         logger.hlsPlaylists.incrementAndGet()
         val modeLabel = if (forceFull) "FULL" else preloadMode.uppercase()
-        if (epKey.isNotBlank()) {
-            if (forceFull) pinnedEpisodes.add(epKey)
-            val prev = episodeMetaByKey[epKey]
-            if (prev != null) {
-                episodeMetaByKey[epKey] = prev.copy(
-                    totalSegments = maxOf(prev.totalSegments, urls.size),
-                    pinned = prev.pinned || forceFull,
-                    isDownloading = true,
-                    savedAt = System.currentTimeMillis()
-                )
-            }
-        }
-        // Cap Engine 1 burst per track to a prioritized sliding lookahead (12 segs = ~60-72s)
-        // so 237 audio segments never cut ahead of Video Segment #0 in the 4-worker FIFO queue!
-        val prioritizedBatch = batch.take(12)
+        // Engine 1 (FastStream online buffer) is strictly isolated from Offline Downloads:
+        // never mark offline episodes as isDownloading, and respect the user's selected preload mode
+        // (Manual / Half Ep / Full Ep) bounded safely by the configured Max MB cache limit.
+        val maxSegsForBudget = (maxCacheBytes / (2L * 1024L * 1024L)).toInt().coerceAtLeast(12)
+        val targetBatch = batch.take(maxSegsForBudget)
         val trackTag = if (isAudioTrack) "AUDIO" else "VIDEO"
-        logger.log("HLS", "LEVEL_LOADED ($modeLabel/$trackTag): queuing ${prioritizedBatch.size}/${urls.size} segments${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
+        logger.log("HLS", "LEVEL_LOADED ($modeLabel/$trackTag): buffering ${targetBatch.size}/${urls.size} segments${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
         val batchDurs = if (durations != null && durations.size == urls.size) {
-            durations.subList(safeStart, (safeStart + prioritizedBatch.size).coerceAtMost(durations.size))
+            durations.subList(safeStart, (safeStart + targetBatch.size).coerceAtMost(durations.size))
         } else emptyList()
         schedulePrefetch(
-            urls = prioritizedBatch,
+            urls = targetBatch,
             headers = headers,
             episodeKey = epKey,
             totalEpisodeSegs = urls.size,
@@ -3458,16 +3448,6 @@ class HlsPrefetchEngine(
                     }
                     registerMeta(key, episodeKey, extractSegmentName(segUrl), written, epPinned)
                     logger.hlsPrefetched.incrementAndGet()
-                    if (episodeKey.isNotBlank() && totalEpisodeSegs > 0) {
-                        val nowMs = System.currentTimeMillis()
-                        val lastMs = lastProgressEmitMs[episodeKey] ?: 0L
-                        val doneCnt = metaByKey.values.count { it.episodeKey == episodeKey }
-                        val ratio = (doneCnt.toFloat() / totalEpisodeSegs.toFloat()).coerceIn(0f, 1f)
-                        if (ratio >= 0.999f || nowMs - lastMs >= 1_500L) {
-                            lastProgressEmitMs[episodeKey] = nowMs
-                            onEpisodeProgressChanged?.invoke(episodeKey, ratio)
-                        }
-                    }
                     target
                 } catch (_: Throwable) {
                     runCatching { tmp.delete() }
@@ -3770,11 +3750,10 @@ class HlsPrefetchEngine(
     }
 
     fun getCacheSizeBytes(): Long {
-        val fastStreamBytes = cacheDir.listFiles()
+        return cacheDir.listFiles()
             ?.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
             ?.sumOf { it.length() }
             ?: 0L
-        return fastStreamBytes + offlineEngine.getTotalBytes()
     }
 
     fun clearCache(includePinned: Boolean = false) {
@@ -3940,7 +3919,7 @@ class HlsPrefetchEngine(
     }
 
     companion object {
-        private const val PARALLEL_WORKERS = 4
+        private const val PARALLEL_WORKERS = 6
         private const val INFLIGHT_AWAIT_MS = 250L
         private const val MAX_PLAYLIST_BYTES = 4L * 1024L * 1024L
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
@@ -3955,8 +3934,9 @@ class HlsPrefetchEngine(
     }
 
     fun setDownloadWorkerCount(workers: Int) {
-        offlineEngine.configuredWorkerCount = workers.coerceIn(2, 16)
-        audioWorkerCount = workers.coerceIn(4, 12)
+        val tier = DownloadSpeedTier.fromWorkerCount(workers)
+        offlineEngine.configuredWorkerCount = tier.workerValue
+        audioWorkerCount = tier.audioWorkers
     }
 
     fun cleanupOrphanedParts() {
