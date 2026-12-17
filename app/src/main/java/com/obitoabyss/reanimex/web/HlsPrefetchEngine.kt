@@ -1279,9 +1279,9 @@ class HlsPrefetchEngine(
         }
     }
 
-    fun exportDownloadsJson(): String {
+    fun exportDownloadsJson(refreshDiskStats: Boolean = true): String {
         val arr = JSONArray()
-        getEpisodeDownloads().forEach { em ->
+        getEpisodeDownloads(refreshDiskStats = refreshDiskStats).forEach { em ->
             val totalAnimeEps = totalEpsCacheBySlug.computeIfAbsent(em.slug) {
                 runCatching { loadOfflineAnimeMeta(em.slug, em).episodes.size }.getOrDefault(0)
             }
@@ -1332,8 +1332,8 @@ class HlsPrefetchEngine(
         return arr.toString()
     }
 
-    fun getEpisodeDownloads(): List<EpisodeDownloadMeta> {
-        val engine2 = offlineEngine.getEpisodes()
+    fun getEpisodeDownloads(refreshDiskStats: Boolean = true): List<EpisodeDownloadMeta> {
+        val engine2 = offlineEngine.getEpisodes(refreshDiskStats = refreshDiskStats)
         val seenKeys = engine2.mapTo(HashSet()) { it.episodeKey }
         val out = ArrayList<EpisodeDownloadMeta>(engine2.size + episodeMetaByKey.size)
         out.addAll(engine2)
@@ -3941,59 +3941,64 @@ class HlsPrefetchEngine(
         return if (scopedParent.isNotEmpty()) "$scopedParent/$name" else name
     }
 
-    private fun sweepExpiredAndTrim() {
-        val allFiles = cacheDir.listFiles() ?: return
-        val nowTs = System.currentTimeMillis()
-        allFiles.filter { it.isFile && it.name.endsWith(".tmp") && (nowTs - it.lastModified() > 10L * 60L * 1000L) }
-            .forEach { runCatching { it.delete() } }
+    private val sweepLock = Any()
+    private val lastSweepAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
-        val files = allFiles.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
+    private fun sweepExpiredAndTrim(force: Boolean = false) {
+        val nowCheck = System.currentTimeMillis()
+        if (!force && nowCheck - lastSweepAtMs.get() < 30_000L) return
+        synchronized(sweepLock) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastSweepAtMs.get() < 30_000L) return
+            lastSweepAtMs.set(now)
+            val allFiles = cacheDir.listFiles() ?: return@synchronized
+            allFiles.filter { it.isFile && it.name.endsWith(".tmp") && (now - it.lastModified() > 10L * 60L * 1000L) }
+                .forEach { runCatching { it.delete() } }
 
-        val now = System.currentTimeMillis()
-        val maxAgeMs = if (retentionDays > 0) retentionDays.toLong() * 24L * 60L * 60L * 1000L else Long.MAX_VALUE
-        var indexChanged = false
+            val files = allFiles.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
+            val maxAgeMs = if (retentionDays > 0) retentionDays.toLong() * 24L * 60L * 60L * 1000L else Long.MAX_VALUE
+            var indexChanged = false
 
-        // 1. Delete expired UNPINNED files
-        if (retentionDays > 0) {
-            for (f in files) {
-                val meta = metaByKey[f.name]
-                val isPinned = meta?.pinned == true || (meta != null && pinnedEpisodes.contains(meta.episodeKey))
-                if (isPinned) continue
-                val savedAt = meta?.savedAt ?: f.lastModified()
-                if (now - savedAt > maxAgeMs) {
+            // 1. Delete expired UNPINNED files
+            val keptFiles = ArrayList<File>(files.size)
+            if (retentionDays > 0) {
+                for (f in files) {
+                    val meta = metaByKey[f.name]
+                    val isPinned = meta?.pinned == true || (meta != null && pinnedEpisodes.contains(meta.episodeKey))
+                    if (!isPinned && now - (meta?.savedAt ?: f.lastModified()) > maxAgeMs && f.delete()) {
+                        removeMeta(f.name)
+                        indexChanged = true
+                    } else {
+                        keptFiles.add(f)
+                    }
+                }
+            } else {
+                keptFiles.addAll(files)
+            }
+
+            // 2. Enforce manual cache size limit (evict oldest UNPINNED files first)
+            var total = keptFiles.sumOf { it.length() }
+            val targetBytes = (maxCacheBytes * 0.85).toLong()
+            if (total > maxCacheBytes) {
+                val unpinned = keptFiles.filter { f ->
+                    val m = metaByKey[f.name]
+                    !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
+                }.sortedBy { it.lastModified() }
+
+                for (f in unpinned) {
+                    if (total <= targetBytes) break
+                    val len = f.length()
                     if (f.delete()) {
+                        total -= len
                         removeMeta(f.name)
                         indexChanged = true
                     }
                 }
             }
-        }
 
-        // 2. Enforce manual cache size limit (evict oldest UNPINNED files first)
-        val remaining = cacheDir.listFiles()
-            ?.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
-            ?: return
-        var total = remaining.sumOf { it.length() }
-        val targetBytes = (maxCacheBytes * 0.85).toLong()
-        if (total > maxCacheBytes) {
-            val unpinned = remaining.filter { f ->
-                val m = metaByKey[f.name]
-                !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
-            }.sortedBy { it.lastModified() }
-
-            for (f in unpinned) {
-                if (total <= targetBytes) break
-                val len = f.length()
-                if (f.delete()) {
-                    total -= len
-                    removeMeta(f.name)
-                    indexChanged = true
-                }
+            if (indexChanged) {
+                synchronized(indexLock) { saveIndexLocked() }
             }
-        }
-
-        if (indexChanged) {
-            synchronized(indexLock) { saveIndexLocked() }
         }
     }
 

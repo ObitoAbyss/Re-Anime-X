@@ -693,7 +693,7 @@ class MainActivity : FragmentActivity() {
         if (!force && now - lastDownloadsPushMs < 700L) return
         lastDownloadsPushMs = now
         lifecycleScope.launch(Dispatchers.IO) {
-            val json = runCatching { hlsPrefetchEngine.exportDownloadsJson() }.getOrNull() ?: return@launch
+            val json = runCatching { hlsPrefetchEngine.exportDownloadsJson(refreshDiskStats = force) }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main) {
                 activeController?.pushDownloadsJson(json)
             }
@@ -1833,7 +1833,7 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) {
             hlsPrefetchEngine.offlineEpisodesFlow.collect { list ->
                 if (list.isNotEmpty() || episodeDownloads.isNotEmpty()) {
-                    episodeDownloads = withContext(Dispatchers.IO) { hlsPrefetchEngine.getEpisodeDownloads() }
+                    episodeDownloads = withContext(Dispatchers.IO) { hlsPrefetchEngine.getEpisodeDownloads(refreshDiskStats = false) }
                 }
             }
         }
