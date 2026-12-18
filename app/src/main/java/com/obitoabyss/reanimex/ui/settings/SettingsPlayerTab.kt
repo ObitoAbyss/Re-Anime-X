@@ -226,77 +226,21 @@ internal fun SettingsPlayerTab(
         }
     }
 
-    ReSection("FastStream Cache", Icons.Outlined.Speed) {
-        ReToggleRow(
-            title = "6-Worker HLS Prefetch",
-            subtitle = "Preloads upcoming segments with automatic retry",
-            checked = settings.hlsPrefetchEnabled,
-            onCheckedChange = { onUpdateFlags(null, it, null, null, null) }
-        )
-        ReDivider()
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    SitePrefs.PRELOAD_MANUAL to "Manual",
-                    SitePrefs.PRELOAD_HALF to "Half Ep",
-                    SitePrefs.PRELOAD_FULL to "Full Ep"
-                ).forEach { (key, lbl) ->
-                    ReSegmentPill(
-                        text = lbl,
-                        selected = settings.hlsPreloadMode == key,
-                        modifier = Modifier.weight(1f),
-                        onClick = { onUpdateHlsSettings(key, null, null, null, null) }
-                    )
-                }
-            }
-            if (settings.hlsPreloadMode == SitePrefs.PRELOAD_MANUAL) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReInput(
-                        value = manualValueText,
-                        onValueChange = { manualValueText = it.filter(Char::isDigit).take(4) },
-                        placeholder = "Ahead",
-                        keyboardType = KeyboardType.Number,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ReSegmentPill("min", manualUnit == SitePrefs.UNIT_MIN) { manualUnit = SitePrefs.UNIT_MIN }
-                    ReSegmentPill("sec", manualUnit == SitePrefs.UNIT_SEC) { manualUnit = SitePrefs.UNIT_SEC }
-                    ReButton("Set", primary = true) {
-                        val raw = manualValueText.toIntOrNull() ?: 5
-                        val secs = if (manualUnit == SitePrefs.UNIT_MIN) raw * 60 else raw
-                        onUpdateHlsSettings(SitePrefs.PRELOAD_MANUAL, secs.coerceIn(10, 3600), manualUnit, null, null)
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ReInput(
-                    value = cacheLimitText,
-                    onValueChange = { cacheLimitText = it.filter(Char::isDigit).take(4) },
-                    placeholder = "Max MB",
-                    keyboardType = KeyboardType.Number,
-                    modifier = Modifier.weight(1f)
-                )
-                ReInput(
-                    value = retentionText,
-                    onValueChange = { retentionText = it.filter(Char::isDigit).take(2) },
-                    placeholder = "Days (0=∞)",
-                    keyboardType = KeyboardType.Number,
-                    modifier = Modifier.weight(1f)
-                )
-                ReButton("Save", primary = false) {
-                    onUpdateHlsSettings(
-                        null, null, null,
-                        (cacheLimitText.toIntOrNull() ?: 500).coerceIn(100, 8192),
-                        (retentionText.toIntOrNull() ?: 7).coerceIn(0, 90)
-                    )
-                }
-            }
+    ReSection("On-Demand Stream Buffer", Icons.Outlined.Speed) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Background auto-prefetch is disabled to save data. Tap Buffer next to Download on any watch page to preload the current video.",
+                color = TextMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp
+            )
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${formatBytes(hlsCacheBytes)} used · $hlsHits hits · $hlsPrefetched prefetched",
+                    text = "${formatBytes(hlsCacheBytes)} cached · $hlsHits hits · $hlsPrefetched segments",
                     color = TextMuted,
                     fontSize = 11.sp
                 )

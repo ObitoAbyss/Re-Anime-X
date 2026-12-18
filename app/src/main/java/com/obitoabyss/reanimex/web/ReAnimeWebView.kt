@@ -56,7 +56,8 @@ data class BatchDownloadItem(
     val posterUrl: String,
     val seasonHint: String? = null,
     val downloadAllAudioOverride: Boolean? = null,
-    val defaultAudioLangOverride: String? = null
+    val defaultAudioLangOverride: String? = null,
+    val qualityOverride: String? = null
 )
 
 class ReAnimeWebController(
@@ -108,7 +109,8 @@ class ReAnimeWebController(
     private val onVideoBoundsChanged: (android.graphics.Rect) -> Unit = {},
     private val isBackgroundDownloadOnly: Boolean = false,
     private val forcedEpisodeKey: String? = null,
-    private val forcedGeneration: Long = 0L
+    private val forcedGeneration: Long = 0L,
+    private val forcedQuality: String? = null
 ) {
     private fun resolveEpisodeKey(rawKey: String): String =
         forcedEpisodeKey?.trim()?.takeIf { it.isNotBlank() } ?: rawKey
@@ -511,7 +513,7 @@ class ReAnimeWebController(
             put("manualSeconds", settings.hlsManualSeconds)
             put("activeDomain", SitePrefs.extractHost(settings.activeDomain))
             put("isBackgroundDownloadOnly", isBackgroundDownloadOnly)
-            put("downloadQuality", settings.downloadQuality)
+            put("downloadQuality", forcedQuality?.takeIf { it.isNotBlank() } ?: settings.downloadQuality)
         }
         val dlUi = if (!isBackgroundDownloadOnly && rawDownloadsUiJs.isNotBlank()) "\n$rawDownloadsUiJs" else ""
         return "window.__REANIMEX_CONFIG__=${cfg};$dlUi\n$rawPlayerJs"
@@ -740,12 +742,29 @@ class ReAnimeWebController(
                     val posterUrl = obj.optString("posterUrl", "").trim()
                     val allAudioOv = if (obj.has("downloadAllAudio")) obj.optBoolean("downloadAllAudio") else null
                     val defLangOv = obj.optString("defaultAudioLang", "").trim().takeIf { it.isNotBlank() }
+                    val qualOv = obj.optString("quality", "").trim().takeIf { it.isNotBlank() }
                     if (ek.isNotBlank() && (allAudioOv != null || defLangOv != null)) {
                         hlsPrefetchEngine.setEpisodeAudioOverrides(ek, allAudioOv, defLangOv)
                     }
                     if (watchUrl.startsWith("https://")) {
                         mainHandler.post {
-                            onQueueBackgroundDownload(ek, slug, title, ep, lang, server, watchUrl, posterUrl)
+                            onQueueBatchDownload(
+                                listOf(
+                                    BatchDownloadItem(
+                                        episodeKey = ek,
+                                        slug = slug,
+                                        title = title,
+                                        ep = ep,
+                                        lang = lang,
+                                        server = server,
+                                        watchUrl = watchUrl,
+                                        posterUrl = posterUrl,
+                                        downloadAllAudioOverride = allAudioOv,
+                                        defaultAudioLangOverride = defLangOv,
+                                        qualityOverride = qualOv
+                                    )
+                                )
+                            )
                         }
                     }
                 }
@@ -849,6 +868,7 @@ class ReAnimeWebController(
                 "queueBatchEpisodeDownload" -> {
                     val batchAllAudio = if (obj.has("downloadAllAudio")) obj.optBoolean("downloadAllAudio") else null
                     val batchDefLang = obj.optString("defaultAudioLang", "").trim().takeIf { it.isNotBlank() }
+                    val batchQuality = obj.optString("quality", "").trim().takeIf { it.isNotBlank() }
                     val arr = obj.optJSONArray("items")
                     if (arr != null && arr.length() > 0) {
                         val list = mutableListOf<BatchDownloadItem>()
@@ -874,7 +894,8 @@ class ReAnimeWebController(
                                         posterUrl = it.optString("posterUrl", "").trim(),
                                         seasonHint = it.optString("seasonHint", "").trim().takeIf { s -> s.isNotBlank() },
                                         downloadAllAudioOverride = itemAllAudio,
-                                        defaultAudioLangOverride = itemDefLang
+                                        defaultAudioLangOverride = itemDefLang,
+                                        qualityOverride = it.optString("quality", "").trim().takeIf { s -> s.isNotBlank() } ?: batchQuality
                                     )
                                 )
                             }
@@ -1064,9 +1085,10 @@ class ReAnimeWebController(
                     }
                 }
                 "saveEpisodeStreamExtras" -> {
+                    val extrasEpKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val extrasReferer = obj.optString("referer").ifBlank { null }
                     hlsPrefetchEngine.saveEpisodeStreamExtras(
-                        episodeKey = resolveEpisodeKey(obj.optString("episodeKey")),
+                        episodeKey = extrasEpKey,
                         tracksArray = obj.optJSONArray("tracks"),
                         introStart = obj.optDouble("introStart", -1.0),
                         introEnd = obj.optDouble("introEnd", -1.0),
@@ -1082,7 +1104,7 @@ class ReAnimeWebController(
                             if (u.startsWith("http", ignoreCase = true)) fontList.add(u)
                         }
                         if (fontList.isNotEmpty()) {
-                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer)
+                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer, extrasEpKey)
                         }
                     }
                 }
@@ -1129,9 +1151,13 @@ class ReAnimeWebController(
                         keyIvHex = obj.optString("keyIvHex", "")
                     )
                 }
+                "cancelBuffer" -> {
+                    hlsPrefetchEngine.cancelAllEngine1Prefetches()
+                }
                 "prefetchHls" -> {
                     val forceFull = obj.optBoolean("forceFull", false)
-                    if (!currentSettings.hlsPrefetchEnabled && !forceFull) return@runCatching
+                    val userExplicitBuffer = obj.optBoolean("userExplicitBuffer", false)
+                    if (!forceFull && !isBackgroundDownloadOnly && !userExplicitBuffer) return@runCatching
                     val arr = obj.optJSONArray("urls") ?: return@runCatching
                     val list = ArrayList<String>(arr.length())
                     for (i in 0 until arr.length()) {
@@ -1245,7 +1271,8 @@ class ReAnimeWebController(
                             mediaSequence = medSeq,
                             hasDiscontinuity = hasDisc,
                             normalizedManifest = normManifest,
-                            originatingGeneration = forcedGeneration
+                            originatingGeneration = forcedGeneration,
+                            userExplicitBuffer = userExplicitBuffer
                         )
                     }
                 }
@@ -1267,14 +1294,20 @@ class ReAnimeWebController(
                 return serveOfflineLocalAsset(uri, path)
             }
 
-            // Passively capture custom ASS subtitle fonts (.ttf/.otf) loaded by player iframes / JASSUB Web Workers
+            // Passively capture custom ASS subtitle fonts (.ttf/.otf/.woff/.woff2) loaded by player iframes / JASSUB Web Workers
             val lowerPath = path.lowercase()
-            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf")) &&
+            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf") ||
+                    lowerPath.endsWith(".woff") || lowerPath.endsWith(".woff2")) &&
                 !lowerPath.contains("inter-") && !lowerPath.contains("roboto")
             ) {
                 val fontUrl = uri.toString()
                 val fontRef = request.requestHeaders?.get("Referer") ?: request.requestHeaders?.get("referer")
-                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey))
+                val targetEpKey = if (isBackgroundDownloadOnly && !forcedEpisodeKey.isNullOrBlank()) {
+                    forcedEpisodeKey
+                } else {
+                    resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey)
+                }
+                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, targetEpKey)
             }
 
             if (settings.adBlockEnabled) {
@@ -1284,7 +1317,7 @@ class ReAnimeWebController(
                 }
             }
 
-            if (settings.hlsPrefetchEnabled && !request.isForMainFrame) {
+            if (!request.isForMainFrame) {
                 val prefetched = hlsPrefetchEngine.interceptIfApplicable(request, forcedEpisodeKey = forcedEpisodeKey, originatingGeneration = forcedGeneration, fromBackground = isBackgroundDownloadOnly)
                 if (prefetched != null) return prefetched
             }
@@ -1294,9 +1327,10 @@ class ReAnimeWebController(
             if (isBackgroundDownloadOnly && !request.isForMainFrame) {
                 val lp = path.lowercase()
                 if (lp.endsWith(".ts") || lp.endsWith(".m4s") || lp.endsWith(".mp4") || lp.endsWith(".webm") ||
+                    lp.endsWith(".m4v") || lp.endsWith(".m4a") || lp.endsWith(".cmfv") || lp.endsWith(".cmfa") ||
                     lp.endsWith(".aac") || lp.endsWith(".mp3") || lp.endsWith(".ogg") ||
                     lp.endsWith(".jpg") || lp.endsWith(".jpeg") || lp.endsWith(".png") || lp.endsWith(".webp") ||
-                    lp.endsWith(".woff") || lp.endsWith(".woff2")) {
+                    lp.endsWith(".ttf") || lp.endsWith(".otf") || lp.endsWith(".woff") || lp.endsWith(".woff2")) {
                     return WebResourceResponse(
                         "application/octet-stream",
                         null,

@@ -215,20 +215,21 @@ fun OfflinePlayerScreen(
         playbackMedia ?: playlistFile?.let { OfflinePlaybackMedia(legacyPlaylistFile = it) }
     }
 
-    val downloadedByNum = remember(downloadedSiblings, episode) {
-        val m = LinkedHashMap<Int, EpisodeDownloadMeta>()
-        downloadedSiblings.forEach { d -> d.ep.toIntOrNull()?.let { m[it] = d } }
-        episode.ep.toIntOrNull()?.let { m.putIfAbsent(it, episode) }
-        m
+    val sortedDownloads = remember(downloadedSiblings, episode) {
+        (downloadedSiblings + episode)
+            .distinctBy { it.episodeKey }
+            .sortedWith(compareBy({ it.ep.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.ep }, { it.lang }))
     }
-    val curEpNum = episode.ep.toIntOrNull() ?: 1
-    val currentEpMeta = remember(animeMeta.episodes, curEpNum) {
-        animeMeta.episodes.firstOrNull { it.ep == curEpNum }
+    val currentEpMeta = remember(animeMeta.episodes, episode.ep) {
+        val exactDouble = episode.ep.trim().toDoubleOrNull()
+        val curInt = if (exactDouble != null && exactDouble % 1.0 == 0.0) exactDouble.toInt() else null
+        curInt?.let { epI -> animeMeta.episodes.firstOrNull { it.ep == epI } }
     }
-    val sortedNums = remember(downloadedByNum) { downloadedByNum.keys.sorted() }
-    val curIdx = sortedNums.indexOf(curEpNum)
-    val prevDownloaded = if (curIdx > 0) downloadedByNum[sortedNums[curIdx - 1]] else null
-    val nextDownloaded = if (curIdx >= 0 && curIdx < sortedNums.lastIndex) downloadedByNum[sortedNums[curIdx + 1]] else null
+    val curIdx = remember(sortedDownloads, episode.episodeKey) {
+        sortedDownloads.indexOfFirst { it.episodeKey == episode.episodeKey }
+    }
+    val prevDownloaded = if (curIdx > 0) sortedDownloads[curIdx - 1] else null
+    val nextDownloaded = if (curIdx >= 0 && curIdx < sortedDownloads.lastIndex) sortedDownloads[curIdx + 1] else null
 
     LaunchedEffect(toastMsg) {
         if (toastMsg != null) {
@@ -246,7 +247,7 @@ fun OfflinePlayerScreen(
             OfflineAnimeInfoScreen(
                 animeMeta = animeMeta,
                 currentEp = episode.ep,
-                downloadedCount = downloadedByNum.size,
+                downloadedCount = sortedDownloads.size,
                 onBack = { showInfoPage = false }
             )
         } else {
@@ -357,7 +358,7 @@ fun OfflinePlayerScreen(
                         currentEpMeta = currentEpMeta,
                         animeMeta = animeMeta,
                         episodeDetails = episodeDetails,
-                        downloadedByNum = downloadedByNum,
+                        downloadedByNum = sortedDownloads,
                         prevDownloaded = prevDownloaded,
                         nextDownloaded = nextDownloaded,
                         autoPlay = autoPlay,
@@ -398,7 +399,7 @@ private fun OfflineWatchPageBody(
     currentEpMeta: OfflineEpisodeItem?,
     animeMeta: OfflineAnimeMeta,
     episodeDetails: OfflineEpisodeDetails,
-    downloadedByNum: Map<Int, EpisodeDownloadMeta>,
+    downloadedByNum: List<EpisodeDownloadMeta>,
     prevDownloaded: EpisodeDownloadMeta?,
     nextDownloaded: EpisodeDownloadMeta?,
     autoPlay: Boolean,
@@ -412,22 +413,28 @@ private fun OfflineWatchPageBody(
     onOpenInfo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val currentEpNum = episode.ep.toIntOrNull() ?: 1
     var searchQuery by remember { mutableStateOf("") }
     var isListView by remember { mutableStateOf(true) }
 
-    // Offline watch page shows ONLY downloaded episodes, enriched with any cached titles/thumbnails
+    // Offline watch page shows ONLY downloaded episodes (preserving decimals & SUB/DUB variants), enriched with any cached titles/thumbnails
+    data class OfflineWatchEntry(val download: EpisodeDownloadMeta, val item: OfflineEpisodeItem)
+    val duplicateEpStrings = remember(downloadedByNum) {
+        downloadedByNum.groupingBy { it.ep.trim() }.eachCount().filterValues { it > 1 }.keys
+    }
     val allEpisodes = remember(animeMeta.episodes, downloadedByNum) {
         val cachedByEp = animeMeta.episodes.associateBy { it.ep }
-        downloadedByNum.keys.sorted().map { epNum ->
-            cachedByEp[epNum] ?: OfflineEpisodeItem(ep = epNum)
+        downloadedByNum.map { dl ->
+            val dbl = dl.ep.trim().toDoubleOrNull()
+            val intKey = if (dbl != null && dbl % 1.0 == 0.0) dbl.toInt() else null
+            val metaItem = intKey?.let { cachedByEp[it] } ?: OfflineEpisodeItem(ep = intKey ?: 0)
+            OfflineWatchEntry(dl, metaItem)
         }
     }
 
     val chunkSize = 100
     val rangeCount = ((allEpisodes.size - 1).coerceAtLeast(0) / chunkSize) + 1
     var selectedRangeIdx by remember(episode.episodeKey, rangeCount) {
-        val currentIdx = allEpisodes.indexOfFirst { it.ep == currentEpNum }.coerceAtLeast(0)
+        val currentIdx = allEpisodes.indexOfFirst { it.download.episodeKey == episode.episodeKey }.coerceAtLeast(0)
         mutableIntStateOf((currentIdx / chunkSize).coerceIn(0, (rangeCount - 1).coerceAtLeast(0)))
     }
 
@@ -440,7 +447,11 @@ private fun OfflineWatchPageBody(
             val end = (start + chunkSize).coerceAtMost(allEpisodes.size)
             if (start < allEpisodes.size) allEpisodes.subList(start, end) else emptyList()
         }
-        if (q.isEmpty()) base else base.filter { it.ep.toString().contains(q) || it.title.lowercase().contains(q) }
+        if (q.isEmpty()) base else base.filter {
+            it.download.ep.lowercase().contains(q) ||
+                it.download.lang.lowercase().contains(q) ||
+                it.item.title.lowercase().contains(q)
+        }
     }
 
     val posterBmp = rememberLocalBitmap(animeMeta.posterFile, maxDimPx = 420)
@@ -742,10 +753,11 @@ private fun OfflineWatchPageBody(
 
         // 4) Episodes: 1:1 Native List View OR Chamfered 5-Column Box View
         if (isListView) {
-            items(filteredEpisodes, key = { it.ep }) { epItem ->
-                val isCurrent = epItem.ep == currentEpNum
-                val dlMeta = downloadedByNum[epItem.ep]
-                val isSaved = dlMeta != null
+            items(filteredEpisodes, key = { it.download.episodeKey }) { entry ->
+                val dlMeta = entry.download
+                val epItem = entry.item
+                val isCurrent = dlMeta.episodeKey == episode.episodeKey
+                val isSaved = true
                 val thumbBmp = rememberLocalBitmap(epItem.thumbnailFile ?: animeMeta.posterFile, maxDimPx = 320)
                 Row(
                     modifier = Modifier
@@ -755,8 +767,7 @@ private fun OfflineWatchPageBody(
                         .border(1.dp, if (isCurrent) LimeAccent else ReAnimeBorder, RoundedCornerShape(10.dp))
                         .clickable {
                             if (isCurrent) return@clickable
-                            if (dlMeta != null) onSwitchEpisode(dlMeta)
-                            else onShowToast("Episode ${epItem.ep} not downloaded")
+                            onSwitchEpisode(dlMeta)
                         }
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -773,7 +784,7 @@ private fun OfflineWatchPageBody(
                         if (thumbBmp != null) {
                             Image(bitmap = thumbBmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                         } else {
-                            Text("EP ${epItem.ep}", color = ReAnimeDimText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("EP ${dlMeta.ep}", color = ReAnimeDimText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                         if (isSaved) {
                             Box(
@@ -788,9 +799,9 @@ private fun OfflineWatchPageBody(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${epItem.ep}.", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("${dlMeta.ep}.", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = epItem.title.ifBlank { "Episode ${epItem.ep}" },
+                                text = epItem.title.ifBlank { "Episode ${dlMeta.ep}" },
                                 color = if (isCurrent) LimeAccent else TextPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
@@ -812,47 +823,43 @@ private fun OfflineWatchPageBody(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (dlMeta != null) {
-                                val epIsDub = dlMeta.lang.equals("dub", ignoreCase = true)
-                                val hasBothAudios = dlMeta.audioTrackCount >= 2
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CutCornerShape(topStart = 4.dp, bottomEnd = 4.dp))
-                                        .background(if (hasBothAudios || epIsDub) LimeAccent else Color(0xFF27272A))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    if (hasBothAudios) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ClosedCaption,
-                                            contentDescription = "Sub",
-                                            tint = Color(0xFF050802),
-                                            modifier = Modifier.size(10.dp)
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Outlined.Mic,
-                                            contentDescription = "Dub",
-                                            tint = Color(0xFF050802),
-                                            modifier = Modifier.size(10.dp)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = if (epIsDub) Icons.Outlined.Mic else Icons.Outlined.ClosedCaption,
-                                            contentDescription = null,
-                                            tint = if (epIsDub) Color(0xFF050802) else Color.White,
-                                            modifier = Modifier.size(10.dp)
-                                        )
-                                        Text(
-                                            text = if (epIsDub) "DUB" else "SUB",
-                                            color = if (epIsDub) Color(0xFF050802) else Color.White,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
+                            val epIsDub = dlMeta.lang.equals("dub", ignoreCase = true)
+                            val hasBothAudios = dlMeta.audioTrackCount >= 2
+                            Row(
+                                modifier = Modifier
+                                    .clip(CutCornerShape(topStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(if (hasBothAudios || epIsDub) LimeAccent else Color(0xFF27272A))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (hasBothAudios) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ClosedCaption,
+                                        contentDescription = "Sub",
+                                        tint = Color(0xFF050802),
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.Mic,
+                                        contentDescription = "Dub",
+                                        tint = Color(0xFF050802),
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (epIsDub) Icons.Outlined.Mic else Icons.Outlined.ClosedCaption,
+                                        contentDescription = null,
+                                        tint = if (epIsDub) Color(0xFF050802) else Color.White,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        text = if (epIsDub) "DUB" else "SUB",
+                                        color = if (epIsDub) Color(0xFF050802) else Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
                                 }
-                            } else {
-                                Text("Not saved", color = ReAnimeDimText, fontSize = 9.5.sp)
                             }
                             if (epItem.airDate.isNotBlank()) {
                                 Text(epItem.airDate.uppercase(), color = ReAnimeDimText, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
@@ -863,12 +870,15 @@ private fun OfflineWatchPageBody(
             }
         } else {
             val rows = filteredEpisodes.chunked(5)
-            itemsIndexed(rows, key = { idx, row -> "${idx}_${row.firstOrNull()?.ep ?: 0}" }) { _, rowItems ->
+            itemsIndexed(rows, key = { idx, row -> "${idx}_${row.firstOrNull()?.download?.episodeKey ?: ""}" }) { _, rowItems ->
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rowItems.forEach { epItem ->
-                        val isCurrent = epItem.ep == currentEpNum
-                        val dlMeta = downloadedByNum[epItem.ep]
-                        val isSaved = dlMeta != null
+                    rowItems.forEach { entry ->
+                        val dlMeta = entry.download
+                        val isCurrent = dlMeta.episodeKey == episode.episodeKey
+                        val isSaved = true
+                        val gridLabel = if (dlMeta.ep.trim() in duplicateEpStrings) {
+                            "${dlMeta.ep} ${if (dlMeta.lang.equals("dub", true)) "D" else "S"}"
+                        } else dlMeta.ep
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -878,16 +888,16 @@ private fun OfflineWatchPageBody(
                                 .border(1.dp, when { isCurrent -> LimeAccent; isSaved -> Color(0x3384CC16); else -> Color(0x0DFFFFFF) }, chamferShape)
                                 .clickable {
                                     if (isCurrent) return@clickable
-                                    if (dlMeta != null) onSwitchEpisode(dlMeta)
-                                    else onShowToast("Episode ${epItem.ep} not downloaded")
+                                    onSwitchEpisode(dlMeta)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = epItem.ep.toString(),
+                                text = gridLabel,
                                 color = when { isCurrent -> Color(0xFF050802); isSaved -> TextPrimary; else -> ReAnimeDimText },
-                                fontSize = 12.sp,
-                                fontWeight = if (isCurrent || isSaved) FontWeight.Bold else FontWeight.Medium
+                                fontSize = if (gridLabel.length > 4) 10.sp else 12.sp,
+                                fontWeight = if (isCurrent || isSaved) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
                             )
                             if (isSaved && !isCurrent) {
                                 Box(modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(5.dp).clip(CircleShape).background(LimeAccent))

@@ -98,8 +98,10 @@ class AniyomiExtensionManager(
     private val loadedSourcesByKey = ConcurrentHashMap<String, List<AnimeSource>>()
     private val runningHttpServers = ConcurrentHashMap<Long, HttpServer>()
     private val httpServerLock = Any()
-    private val animeCacheBySlug = ConcurrentHashMap<String, SAnime>()
-    private val episodeCacheBySlug = ConcurrentHashMap<String, List<Pair<SAnime?, SEpisode>>>()
+    private data class TimedExtCacheEntry<T>(val value: T, val cachedAtMs: Long)
+
+    private val animeCacheBySlug = ConcurrentHashMap<String, TimedExtCacheEntry<SAnime>>()
+    private val episodeCacheBySlug = ConcurrentHashMap<String, TimedExtCacheEntry<List<Pair<SAnime?, SEpisode>>>>()
 
     init {
         ensureInjektInitialized()
@@ -440,8 +442,10 @@ class AniyomiExtensionManager(
                 ?: error("Extension ${chosenExt.name} did not expose a searchable AnimeCatalogueSource")
 
             val cleanSlug = slug.trim()
-            val cacheKey = "${chosenExt.pkgName}:${chosenExt.versionCode}|$cleanSlug"
-            val anime = animeCacheBySlug[cacheKey] ?: run {
+            val cacheKey = "${chosenExt.pkgName}:${chosenExt.versionCode}|${source.id}|$cleanSlug"
+            val nowMs = System.currentTimeMillis()
+            val ttlMs = 15L * 60L * 1000L
+            val anime = animeCacheBySlug[cacheKey]?.takeIf { nowMs - it.cachedAtMs < ttlMs }?.value ?: run {
                 val query = title.trim().ifBlank { cleanSlug.replace("-", " ") }
                 val page = source.getSearchAnime(1, query, AnimeFilterList())
                 if (page.animes.isEmpty()) error("[Stage: search] Anime '$query' not found in ${chosenExt.name}")
@@ -464,11 +468,12 @@ class AniyomiExtensionManager(
                 // Refresh details safely before reading fetch_type, always preserving original url/title if blank
                 val refreshed = runCatching { source.getAnimeDetails(best) }.getOrNull()
                     ?.let { det -> AniyomiMatcherRules.mergeAnimeDetails(best, det) } ?: best
-                animeCacheBySlug[cacheKey] = refreshed
+                if (animeCacheBySlug.size >= 64) animeCacheBySlug.entries.minByOrNull { it.value.cachedAtMs }?.let { animeCacheBySlug.remove(it.key) }
+                animeCacheBySlug[cacheKey] = TimedExtCacheEntry(refreshed, nowMs)
                 refreshed
             }
 
-            val episodes = episodeCacheBySlug[cacheKey] ?: run {
+            val episodes = episodeCacheBySlug[cacheKey]?.takeIf { nowMs - it.cachedAtMs < ttlMs }?.value ?: run {
                 val list: List<Pair<SAnime?, SEpisode>> = if (anime.fetch_type == FetchType.Seasons) {
                     val seasons = source.getSeasonList(anime)
                     seasons.flatMap { season ->
@@ -480,7 +485,8 @@ class AniyomiExtensionManager(
                     source.getEpisodeList(anime).map { ep -> null to ep }
                 }
                 if (list.isEmpty()) error("[Stage: episodes] ${chosenExt.name} returned 0 episodes for '${anime.title}'")
-                episodeCacheBySlug[cacheKey] = list
+                if (episodeCacheBySlug.size >= 64) episodeCacheBySlug.entries.minByOrNull { it.value.cachedAtMs }?.let { episodeCacheBySlug.remove(it.key) }
+                episodeCacheBySlug[cacheKey] = TimedExtCacheEntry(list, nowMs)
                 list
             }
 
@@ -622,7 +628,14 @@ class AniyomiExtensionManager(
                         }
                     } else {
                         hlsVideos.addAll(hv)
-                        if (!wantAllAudio || hlsVideos.any { it.audioTracks.size >= 2 }) break
+                        val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
+                        val hasRequestedLang = hlsVideos.any { v ->
+                            val q = v.videoTitle.lowercase()
+                            if (wantDub) q.contains("dub") else !q.contains("dub")
+                        }
+                        // Break immediately once a preferred-server matching-language HLS hoster succeeds.
+                        // Never stall probing 8-10 extra hosters just because audioTracks isn't populated before resolveVideo().
+                        if (hosterMatchesServer && hasRequestedLang) break
                     }
                 }
             }
@@ -671,16 +684,52 @@ class AniyomiExtensionManager(
                 heightExtractor = { v -> v.resolution?.takeIf { it > 0 } ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle) ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 } }
             ) ?: serverOrderedPool.first()
 
-            val chosenVideo = resolveSingleVideoStrict(source, pickedRaw).getOrElse { err ->
-                error("[Stage: resolveVideo(${pickedRaw.videoTitle})] ${err::class.java.simpleName}: ${err.message}")
+            val orderedCandidates = buildList {
+                add(pickedRaw)
+                serverOrderedPool.forEach { if (it !== pickedRaw) add(it) }
+            }
+            var chosenVideo: Video? = null
+            var lastResolveErr: Throwable? = null
+            for (cand in orderedCandidates) {
+                val res = resolveSingleVideoStrict(source, cand)
+                if (res.isSuccess) {
+                    chosenVideo = res.getOrThrow()
+                    break
+                } else {
+                    lastResolveErr = res.exceptionOrNull()
+                    logger.log("EXT", "[Stage: resolveVideo(${cand.videoTitle})] ${lastResolveErr?.javaClass?.simpleName}: ${lastResolveErr?.message}", isError = true)
+                }
+            }
+            if (chosenVideo == null) {
+                error("[Stage: resolveVideo(${pickedRaw.videoTitle})] ${lastResolveErr?.javaClass?.simpleName}: ${lastResolveErr?.message ?: "No usable stream resolved"}")
             }
 
             var altAudioUrl: String? = null
             var altAudioLabel: String? = null
             if (wantAllAudio && matchedRequestedLang && chosenVideo.audioTracks.size < 2) {
-                val altPool = hlsVideos.filter { v ->
+                var altPool = hlsVideos.filter { v ->
                     val q = v.videoTitle.lowercase()
                     if (wantDub) !q.contains("dub") else q.contains("dub")
+                }
+                // Lazy single-hoster probe for opposite-language audio only when chosenVideo didn't embed >=2 tracks
+                if (altPool.isEmpty() && hosters.isNotEmpty()) {
+                    val altHosters = hosters.filter { h ->
+                        val hn = h.hosterName.lowercase()
+                        val isDirectHoster = hn.contains("direct") || hn.contains("download") || hn.contains("mkv") || hn.contains("mp4") || hn.contains("kwik") || hn.contains("pahe")
+                        !isDirectHoster && if (wantDub) !hn.contains("dub") else hn.contains("dub")
+                    }.sortedWith(
+                        compareByDescending<eu.kanade.tachiyomi.animesource.model.Hoster> {
+                            preferredServer.isNotBlank() && it.hosterName.contains(preferredServer, ignoreCase = true)
+                        }
+                    )
+                    val probeHoster = altHosters.firstOrNull()
+                    if (probeHoster != null) {
+                        val extraVids = runCatching { source.getVideoList(probeHoster) }.getOrNull().orEmpty()
+                        if (extraVids.isNotEmpty()) {
+                            altPool = extraVids
+                            logger.log("EXT", "Lazy-probed alternate-language hoster '${probeHoster.hosterName}' (${extraVids.size} video(s))")
+                        }
+                    }
                 }
                 if (altPool.isNotEmpty()) {
                     val altRaw = altPool.minByOrNull { v ->
