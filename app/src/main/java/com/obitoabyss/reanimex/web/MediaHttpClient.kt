@@ -297,35 +297,59 @@ object MediaHttpClient {
         maxRetries: Int = 2
     ): Result<ByteArray> = fetchExactKey16Detailed(url, headers, allowLocalTest, maxRetries).toResult()
 
+    private class HttpStatusException(val code: Int, val retryable: Boolean) : IllegalStateException("HTTP $code")
+
     suspend fun fetchText(
         url: String,
         headers: Map<String, String> = emptyMap(),
         maxBytes: Long = 4L * 1024L * 1024L,
-        allowLocalTest: Boolean = false
+        allowLocalTest: Boolean = false,
+        maxRetries: Int = 3
     ): Result<String> {
-        return runCatching {
+        val totalAttempts = maxRetries.coerceAtLeast(0) + 1
+        var lastError: Throwable? = null
+        for (attempt in 0 until totalAttempts) {
             currentCoroutineContext().ensureActive()
-            val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
-            val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
-            openFollowingRedirects(req, initialUri) { resp, _ ->
-                val code = resp.code
-                if (code !in 200..299) throw IllegalStateException("HTTP $code")
-                val body = resp.body ?: return@openFollowingRedirects ""
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0L
-                body.byteStream().use { inp ->
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) throw IllegalArgumentException("Text response exceeded $maxBytes bytes")
-                        out.write(buf, 0, n)
+            val attemptResult = runCatching {
+                val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
+                val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
+                openFollowingRedirects(req, initialUri) { resp, _ ->
+                    val code = resp.code
+                    if (code !in 200..299) {
+                        val isRetryableStatus = code == 429 || code == 502 || code == 503 || code == 504
+                        throw HttpStatusException(code, isRetryableStatus)
                     }
+                    val body = resp.body ?: return@openFollowingRedirects ""
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    body.byteStream().use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) throw IllegalArgumentException("Text response exceeded $maxBytes bytes")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.toString(Charsets.UTF_8.name())
                 }
-                out.toString(Charsets.UTF_8.name())
             }
+            if (attemptResult.isSuccess) return attemptResult
+            val err = attemptResult.exceptionOrNull()!!
+            if (err is CancellationException) throw err
+            val retryable = when (err) {
+                is HttpStatusException -> err.retryable
+                is java.io.IOException -> true
+                else -> false
+            }
+            lastError = if (err is HttpStatusException) IllegalStateException("HTTP ${err.code}") else err
+            if (!retryable || attempt == totalAttempts - 1) {
+                return Result.failure(lastError)
+            }
+            delay(backoffDelayMs(attempt))
         }
+        return Result.failure(lastError ?: IllegalStateException("fetchText failed"))
     }
 
     private suspend fun fetchToFileOnce(

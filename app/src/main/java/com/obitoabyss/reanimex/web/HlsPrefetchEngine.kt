@@ -4381,7 +4381,9 @@ class HlsPrefetchEngine(
             ExtensionStreamType.UNKNOWN -> {
                 error("Unable to classify extension stream type for $url (probe inconclusive)")
             }
-            ExtensionStreamType.HLS -> { /* proceed to HLS pipeline below */ }
+            ExtensionStreamType.HLS -> {
+                onHlsResolved?.invoke()
+            }
         }
 
         fun headersWithCookies(targetUrl: String): Map<String, String> {
@@ -4543,7 +4545,6 @@ class HlsPrefetchEngine(
         } else null
 
         cancelAllEngine1Prefetches()
-        onHlsResolved?.invoke()
         offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), generation)
         if (audioManifest != null) {
             offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), generation)

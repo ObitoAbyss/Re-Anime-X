@@ -560,11 +560,12 @@ class AniyomiExtensionManager(
             val hlsVideos = mutableListOf<Video>()
             val requestedHeight = qTag?.toIntOrNull()
             var deferredDirectCandidate: Pair<String, Video>? = null
+            var orderedHosters: List<Hoster> = emptyList()
             if (hosters.isNotEmpty()) {
                 logger.log("EXT", "Extension returned ${hosters.size} hoster(s): ${hosters.joinToString { it.hosterName }}")
 
                 // Prefer direct Download hosters first (preserving lang & server), with HLS hosters as automatic fallback
-                val orderedHosters = hosters.sortedWith(compareBy(
+                orderedHosters = hosters.sortedWith(compareBy(
                     { h ->
                         val hn = h.hosterName.lowercase()
                         val langMatch = if (wantDub) hn.contains("dub") else !hn.contains("dub")
@@ -628,8 +629,13 @@ class AniyomiExtensionManager(
                         }
                     } else {
                         hlsVideos.addAll(hv)
+                        val hosterLangMatches = if (wantDub) {
+                            h.hosterName.contains("dub", ignoreCase = true)
+                        } else {
+                            !h.hosterName.contains("dub", ignoreCase = true)
+                        }
                         val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
-                        if (hosterMatchesServer && (!wantAllAudio || hlsVideos.any { it.audioTracks.size >= 2 })) break
+                        if (hosterLangMatches && hosterMatchesServer) break
                     }
                 }
             }
@@ -701,9 +707,36 @@ class AniyomiExtensionManager(
             var altAudioUrl: String? = null
             var altAudioLabel: String? = null
             if (wantAllAudio && matchedRequestedLang && chosenVideo.audioTracks.size < 2) {
-                val altPool = hlsVideos.filter { v ->
+                var altPool = hlsVideos.filter { v ->
                     val q = v.videoTitle.lowercase()
                     if (wantDub) !q.contains("dub") else q.contains("dub")
+                }
+                if (altPool.isEmpty() && orderedHosters.isNotEmpty()) {
+                    val altHoster = orderedHosters
+                        .filter { h ->
+                            !h.hosterName.contains("Download", ignoreCase = true) &&
+                                if (wantDub) !h.hosterName.contains("dub", ignoreCase = true)
+                                else h.hosterName.contains("dub", ignoreCase = true)
+                        }
+                        .sortedByDescending { h ->
+                            preferredServer.isNotBlank() && h.hosterName.contains(preferredServer, ignoreCase = true)
+                        }
+                        .firstOrNull()
+                    if (altHoster != null) {
+                        val altHv = try {
+                            altHoster.videoList?.takeIf { it.isNotEmpty() } ?: source.getVideoList(altHoster)
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
+                        if (altHv.isNotEmpty()) {
+                            hlsVideos.addAll(altHv)
+                            altPool = altHv.filter { v ->
+                                val q = v.videoTitle.lowercase()
+                                if (wantDub) !q.contains("dub") else q.contains("dub")
+                            }
+                            if (altPool.isEmpty()) altPool = altHv
+                        }
+                    }
                 }
                 if (altPool.isNotEmpty()) {
                     val altRaw = altPool.minByOrNull { v ->
