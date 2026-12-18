@@ -55,7 +55,7 @@ android {
         }
         create("nightly") {
             dimension = "channel"
-            applicationIdSuffix = ".nightly.test"
+            applicationIdSuffix = ".nightly"
             versionCode = nightlyVersionCode
             versionName = nightlyVersionName
             buildConfigField("Boolean", "IS_NIGHTLY", "true")
