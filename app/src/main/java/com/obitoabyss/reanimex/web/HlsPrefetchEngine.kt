@@ -3178,7 +3178,7 @@ class HlsPrefetchEngine(
         }
 
         // Skip Engine 1 completely when episode is already saved/owned/downloading in Engine 2
-        if (alreadyPackedMedia || currentOwner != DownloadOwner.NONE || (epKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(epKey))) {
+        if (alreadyPackedMedia || currentOwner != DownloadOwner.NONE || offlineEngine.hasAnyActiveDownload() || (epKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(epKey))) {
             return
         }
 
@@ -3355,7 +3355,8 @@ class HlsPrefetchEngine(
             }
         }
 
-        val isEngine2Downloading = effectiveEpKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(effectiveEpKey)
+        val isEngine2Downloading = offlineEngine.hasAnyActiveDownload() ||
+            (effectiveEpKey.isNotBlank() && (offlineEngine.isEpisodeActivelyDownloading(effectiveEpKey) || ownershipRegistry.currentOwner(effectiveEpKey) != DownloadOwner.NONE))
         if (!fromBackground && !isEngine2Downloading && text.contains("#EXTINF", ignoreCase = true)) {
             val baseUri = runCatching { URI(url) }.getOrNull()
             if (baseUri != null) {
@@ -4372,6 +4373,7 @@ class HlsPrefetchEngine(
         }
         when (resolvedKind) {
             ExtensionStreamType.DIRECT_FILE -> {
+                cancelAllEngine1Prefetches()
                 offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = generation)
                 onPlaylistQueued?.invoke(cleanKey, generation)
                 return@runCatching

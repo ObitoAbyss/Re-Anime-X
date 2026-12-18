@@ -324,6 +324,9 @@ class OfflineDownloadEngine(
     fun isEpisodeActivelyDownloading(episodeKey: String): Boolean =
         episodeKey.trim().let { it.isNotBlank() && isAnyTrackRunning(it) }
 
+    fun hasAnyActiveDownload(): Boolean =
+        activeTrackJobs.values.any { it.job.isActive }
+
     init {
         scope.launch {
             try {
@@ -1216,16 +1219,20 @@ class OfflineDownloadEngine(
             tracker.finishedSegments[trackPrefix] = startIdx
             tracker.finishedDurationSec[trackPrefix] = resumedDur
             tracker.finishedBytes[trackPrefix] = initialBytes
-            tracker.liveBytesDownloaded.set(maxOf(tracker.liveBytesDownloaded.get(), initialBytes))
+            tracker.liveBytesByTrack.getOrPut(trackPrefix) { AtomicLong(0L) }.set(initialBytes)
+            tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
         }
 
         val nextWriteIndex = AtomicInteger(startIdx)
         val nextFetchIndex = AtomicInteger(startIdx)
         val bytesWritten = AtomicLong(initialBytes)
+        val trackLiveBytes = tracker.liveBytesByTrack.getOrPut(trackPrefix) { AtomicLong(initialBytes) }
 
         fun recordNetworkBytes(delta: Long) {
             tracker.speedMeter.recordBytes(delta)
-            val liveTotal = tracker.liveBytesDownloaded.addAndGet(delta)
+            trackLiveBytes.addAndGet(delta)
+            val liveTotal = tracker.liveBytesByTrack.values.sumOf { it.get() }
+            tracker.liveBytesDownloaded.set(liveTotal)
             emitCommittedProgress(cleanKey, tracker, liveTotal, force = false, originatingGen = originatingGen)
         }
 
@@ -1267,6 +1274,8 @@ class OfflineDownloadEngine(
                     val prepFile = File(tmpDir, "seg_$idx.prep")
                     if (prepFile.exists() && prepFile.length() > 0L) {
                         val existingPrepLen = prepFile.length()
+                        trackLiveBytes.addAndGet(existingPrepLen)
+                        tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
                         trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
                             t.finishedSegments[trackPrefix] = (t.finishedSegments[trackPrefix] ?: startIdx) + 1
                             t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
@@ -1276,6 +1285,7 @@ class OfflineDownloadEngine(
                     }
 
                     val tmpFile = File(tmpDir, "seg_$idx.tmp")
+                    val attemptBytes = AtomicLong(0L)
                     val req = MediaHttpClient.HttpRequest(
                         url = seg.url,
                         headers = safeHeaders,
@@ -1284,9 +1294,20 @@ class OfflineDownloadEngine(
                         isBinaryMedia = true,
                         allowLocalTest = allowLocalTestUrls,
                         callTimeoutMs = 90_000L,
-                        onBytesRead = { delta -> recordNetworkBytes(delta) }
+                        onBytesRead = { delta ->
+                            attemptBytes.addAndGet(delta)
+                            recordNetworkBytes(delta)
+                        }
                     )
-                    when (val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)) {
+                    val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)
+                    if (res !is MediaHttpClient.FetchResult.Success) {
+                        val discarded = attemptBytes.getAndSet(0L)
+                        if (discarded > 0L) {
+                            trackLiveBytes.updateAndGet { cur -> (cur - discarded).coerceAtLeast(initialBytes) }
+                            tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
+                        }
+                    }
+                    when (res) {
                         is MediaHttpClient.FetchResult.Success -> {
                             val prepRes = prepareDecryptedTsSegment(
                                 cleanKey = cleanKey,
@@ -1301,6 +1322,11 @@ class OfflineDownloadEngine(
                             runCatching { tmpFile.delete() }
                             if (prepRes is SegmentWriteResult.Failed) {
                                 runCatching { prepFile.delete() }
+                                val discarded = attemptBytes.getAndSet(0L)
+                                if (discarded > 0L) {
+                                    trackLiveBytes.updateAndGet { cur -> (cur - discarded).coerceAtLeast(initialBytes) }
+                                    tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
+                                }
                                 segmentFailures[idx] = "Segment #$idx rejected: ${prepRes.reason}"
                                 continue
                             }
@@ -2036,7 +2062,7 @@ class OfflineDownloadEngine(
             doneSegs = tracker.expectedTracks.sumOf { t ->
                 maxOf(tracker.committedSegments[t] ?: 0, tracker.finishedSegments[t] ?: 0)
             }.coerceIn(0, totSegs)
-            aggBytes = maxOf(currentBytes, tracker.liveBytesDownloaded.get(), tracker.committedBytes.values.sum())
+            aggBytes = maxOf(currentBytes, tracker.liveBytesByTrack.values.sumOf { it.get() }, tracker.liveBytesDownloaded.get(), tracker.committedBytes.values.sum())
             allExpectedComplete = tracker.completedTracks.containsAll(tracker.expectedTracks)
             rawRatio = if (totalDur > 0.0) {
                 (doneDur / totalDur).toFloat().coerceIn(0f, 1f)
@@ -2044,19 +2070,24 @@ class OfflineDownloadEngine(
                 (doneSegs.toFloat() / totSegs.toFloat()).coerceIn(0f, 1f)
             }
 
-            // Duration-weighted bitrate total estimate for live HLS progress + ETA
-            val finBytesTotal = tracker.expectedTracks.sumOf { t ->
-                maxOf(tracker.committedBytes[t] ?: 0L, tracker.finishedBytes[t] ?: 0L)
-            }
-            val finDurTotal = tracker.expectedTracks.sumOf { t ->
-                maxOf(tracker.committedDurationSec[t] ?: 0.0, tracker.finishedDurationSec[t] ?: 0.0)
+            // Per-track duration-weighted bitrate total estimate for live HLS progress + ETA
+            var projectedSum = 0L
+            var hasProjectedTrack = false
+            for (t in tracker.expectedTracks) {
+                val tFinSegs = maxOf(tracker.committedSegments[t] ?: 0, tracker.finishedSegments[t] ?: 0)
+                val tFinBytes = maxOf(tracker.committedBytes[t] ?: 0L, tracker.finishedBytes[t] ?: 0L)
+                val tFinDur = maxOf(tracker.committedDurationSec[t] ?: 0.0, tracker.finishedDurationSec[t] ?: 0.0)
+                val tTotDur = tracker.totalDurationSec[t] ?: 0.0
+                if (tFinSegs >= 3 && tFinDur > 1.0 && tTotDur > 0.0 && tFinBytes > 0L) {
+                    projectedSum += ((tFinBytes.toDouble() / tFinDur) * tTotDur).toLong()
+                    hasProjectedTrack = true
+                } else {
+                    projectedSum += tFinBytes
+                }
             }
             estTotalBytes = when {
                 allExpectedComplete && aggBytes > 0L -> aggBytes
-                doneSegs >= 3 && finDurTotal > 1.0 && totalDur > 0.0 && finBytesTotal > 0L -> {
-                    val projected = ((finBytesTotal.toDouble() / finDurTotal) * totalDur).toLong()
-                    maxOf(projected, aggBytes)
-                }
+                hasProjectedTrack -> maxOf(projectedSum, aggBytes)
                 else -> 0L
             }
         }
@@ -2686,8 +2717,10 @@ class OfflineDownloadEngine(
         val probeOk = runCatching {
             MediaHttpClient.openDirectStream(
                 url = url,
-                headers = directHeaders + ("Range" to "bytes=0-0"),
+                headers = directHeaders,
                 resumeFrom = 0L,
+                rangeStart = 0L,
+                rangeEnd = 0L,
                 allowLocalTest = allowLocalTestUrls
             ) { resp, _ ->
                 if (resp.code != 206) return@openDirectStream false
@@ -2729,8 +2762,10 @@ class OfflineDownloadEngine(
                             try {
                                 MediaHttpClient.openDirectStream(
                                     url = url,
-                                    headers = directHeaders + ("Range" to "bytes=$start-$end"),
+                                    headers = directHeaders,
                                     resumeFrom = 0L,
+                                    rangeStart = start,
+                                    rangeEnd = end,
                                     allowLocalTest = allowLocalTestUrls
                                 ) { resp, _ ->
                                     if (resp.code != 206) throw java.io.IOException("Expected 206 for range $start-$end, got ${resp.code}")

@@ -1,17 +1,10 @@
-## What's New in v1.1.0
+## What's New in v1.2.0-nightly.2
 
 ### Features
-- **Re:anime X Nightly Edition:** You can now install **Re:anime X Nightly** side-by-side with Stable (different icon and separate updates) to test upcoming features without risking your main app. Quick download links for both editions are now in **Settings → Updates**.
-- **Upgraded App Lock & Privacy:** Added a dedicated **App Lock & Privacy** menu where you can choose a **Digits PIN** (opens the number pad), a full **Password**, or **Fingerprint / Face Unlock**, set an auto-lock timer, and enable a true **Pitch-Black Recents Screen** to hide your app preview in the Android app switcher.
-- **Live Glass Blur:** Settings, Discord RPC settings, popups, and the floating Edge Pill now feature smooth, real-time glass blur on Android 12+ (with a clean dark fallback on older phones or Battery Saver).
-- **Updated Default Mirrors (`/home` & `reanime.wtf`):** Preset domains now open straight to `/home` (`reanime.cz/home`, `reanime.to/home`, and the newly added `reanime.wtf/home`) with full ad-blocker support.
+- **Live HLS File Size Estimate & ETA:** Offline HLS downloads now show a live estimated total file size and ETA (`downloaded / ~estimated · % · speed · ETA`) based on per-track bitrate projection.
+- **Parallel Direct-File Downloads:** Direct-file Helper downloads now use parallel byte-range chunking (when supported by the server) for faster speeds.
 
 ### Bug Fixes
-- **Bottom Navigation Bar Overlap:** Fixed the bottom site menu sitting behind Android's 3-button or gesture navigation bar so every button is easy to tap, while keeping fullscreen video and PiP edge-to-edge.
-- **Faster, More Reliable Downloads:** Improved download speeds, live speed tracking, multi-audio track saving, and MKV video packing so offline episodes finish cleanly without errors.
-- **Discord Rich Presence:** Fixed custom buttons when links were blank and fixed the live preview so it accurately shows what you're currently watching or browsing.
-- **Smoother Navigation & Popups:** Fixed overlapping screens so App Lock, Update alerts, and Discord login always appear cleanly on top.
-
-### UI / Polish
-- **Crisp New Vector Icons:** Upgraded both Stable and Nightly app icons to sharp, scalable vector icons.
-- **Refined Sheets & Edge Pill:** Made Settings tabs full edge-to-edge width and smoothed out the floating Edge Pill animation.
+- **Eliminated Double-Downloading & Cellular Font Waste:** Background WebViews and Engine 1 FastStream preloading now yield completely whenever Engine 2 is actively downloading, and ASS subtitle fonts are deduplicated on disk so they are never re-downloaded on every page load.
+- **Accurate Live Progress & Retry Accounting:** Fixed `downloadedBytes` and `liveBytesDownloaded` freezing on out-of-order segments, under-counting on dual-track resume, and drifting on failed/retried segment attempts.
+- **Reliable Helper & HTTP/2 Downloads:** Enabled HTTP/2 multiplexing in `MediaHttpClient`, raised the hidden 6-worker cap on local extension proxy HLS streams, fixed `EXTENSION_DIRECT` vs `EXTENSION_HLS` ownership misclassification on timeouts, and treated truncated responses as retryable I/O errors.

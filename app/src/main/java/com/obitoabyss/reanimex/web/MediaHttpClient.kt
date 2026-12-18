@@ -662,6 +662,8 @@ object MediaHttpClient {
         url: String,
         headers: Map<String, String> = emptyMap(),
         resumeFrom: Long = 0L,
+        rangeStart: Long? = null,
+        rangeEnd: Long? = null,
         allowLocalTest: Boolean = false,
         block: suspend (Response, URI) -> T
     ): T {
@@ -670,8 +672,8 @@ object MediaHttpClient {
         val req = HttpRequest(
             url = initialUri.toString(),
             headers = headers,
-            byteRangeStart = if (resumeFrom > 0L) resumeFrom else null,
-            byteRangeEnd = null,
+            byteRangeStart = rangeStart ?: if (resumeFrom > 0L) resumeFrom else null,
+            byteRangeEnd = rangeEnd,
             isBinaryMedia = true,
             allowLocalTest = allowLocalTest
         )

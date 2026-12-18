@@ -213,6 +213,7 @@ class ExpectedTrackTracker(
     val finishedDurationSec: MutableMap<String, Double> = LinkedHashMap(),
     val finishedBytes: MutableMap<String, Long> = LinkedHashMap(),
     val liveBytesDownloaded: AtomicLong = AtomicLong(0L),
+    val liveBytesByTrack: java.util.concurrent.ConcurrentHashMap<String, AtomicLong> = java.util.concurrent.ConcurrentHashMap(),
     val speedMeter: EpisodeSpeedMeter = EpisodeSpeedMeter()
 )
 
