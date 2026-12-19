@@ -1372,6 +1372,10 @@ class ReAnimeWebController(
                 return true
             }
 
+            if (settings.adBlockEnabled && adBlocker.isBlocked(uri, settings.activeDomain, isMainFrame = true, acceptHeader = null)) {
+                return true
+            }
+
             runCatching {
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri)
             }.onFailure {

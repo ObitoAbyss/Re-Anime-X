@@ -3228,11 +3228,45 @@
       setTimeout(() => { try { sendOriginScopedBridge('requestFabConfig', {}); } catch (_) {} }, 250);
     })();
 
-    // Helper called by Kotlin to update FastStream disk-cache progress overlay inside player iframes
+    // Helper called by Kotlin to update the watchpage Buffer ring AND player iframe gray buffered bar
+    const RX_BUF_RING_CIRC = 59.6903; // 2 * Math.PI * 9.5
+    const paintWatchBufferRing = (ratio) => {
+      try {
+        const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+        window.__rxBufferProgress = clamped;
+        const bufBtn = document.querySelector('.tb-slot[data-tb-id="reanimex-buffer"] button');
+        if (!bufBtn) return;
+        const ringSvg = bufBtn.querySelector('.rx-buf-ring-svg');
+        const ringFg = bufBtn.querySelector('.rx-buf-ring-fg');
+        const active = Boolean(window.__rxBufferFullActive && window.__rxBufferFullEpKey === getWatchEpisodeKey());
+        if (!active) {
+          bufBtn.classList.remove('text-primary');
+          if (ringSvg) ringSvg.style.opacity = '0';
+          if (ringFg) ringFg.style.strokeDashoffset = String(RX_BUF_RING_CIRC);
+          return;
+        }
+        if (clamped >= 0.995) {
+          window.__rxBufferFullActive = false;
+          window.__rxBufferProgress = 1;
+          bufBtn.classList.remove('text-primary');
+          if (ringSvg) ringSvg.style.opacity = '0';
+          if (ringFg) ringFg.style.strokeDashoffset = String(RX_BUF_RING_CIRC);
+          showWatchToast('Video fully buffered', true);
+          return;
+        }
+        bufBtn.classList.add('text-primary');
+        if (ringSvg) ringSvg.style.opacity = '1';
+        if (ringFg) ringFg.style.strokeDashoffset = String(RX_BUF_RING_CIRC * (1 - clamped));
+      } catch (_) {}
+    };
+    window.__rxPaintWatchBufferRing = paintWatchBufferRing;
+
     window.__reanimexCacheProgress = (ratio) => {
       try {
+        const safeRatio = Math.max(0, Math.min(1, Number(ratio) || 0));
+        paintWatchBufferRing(safeRatio);
         document.querySelectorAll('iframe').forEach((f) => {
-          try { f.contentWindow.postMessage({ type: 'REANIMEX_CACHE_PROGRESS', ratio: Number(ratio) || 0 }, '*'); } catch (_) {}
+          try { f.contentWindow.postMessage({ type: 'REANIMEX_CACHE_PROGRESS', ratio: safeRatio }, '*'); } catch (_) {}
         });
       } catch (_) {}
     };
@@ -3559,17 +3593,15 @@
         const stopWatchBuffer = (silent) => {
           window.__rxBufferFullActive = false;
           window.__rxBufferFullEpKey = '';
+          window.__rxBufferProgress = 0;
           sendOriginScopedBridge('cancelBuffer', { episodeKey: getWatchEpisodeKey() });
           try {
             Array.from(document.querySelectorAll('iframe')).forEach((f) => {
               try { f.contentWindow.postMessage({ type: 'REANIMEX_CANCEL_BUFFER' }, '*'); } catch (_) {}
             });
           } catch (_) {}
-          const bufBtn = document.querySelector('.tb-slot[data-tb-id="reanimex-buffer"] button');
-          if (bufBtn) {
-            bufBtn.classList.remove('text-primary');
-            const lbl = bufBtn.querySelector('span:last-child');
-            if (lbl) lbl.textContent = 'Buffer';
+          if (typeof window.__rxPaintWatchBufferRing === 'function') {
+            window.__rxPaintWatchBufferRing(0);
           }
           if (!silent) showWatchToast('Stopped video buffering', false);
         };
@@ -3636,13 +3668,25 @@
           () => isDownloaded ? Boolean(window.__reanimexInlineActive) : (fullEpQueuedFor === getWatchEpisodeKey())
         );
 
-        const bufferZapSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>';
+        const bufferRingSvg =
+          '<span class="rx-buf-icon-wrap" style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;flex-shrink:0;">' +
+          '<svg class="rx-buf-ring-svg" width="20" height="20" viewBox="0 0 24 24" style="position:absolute;inset:0;transform:rotate(-90deg);opacity:0;transition:opacity 140ms ease;pointer-events:none;">' +
+          '<circle cx="12" cy="12" r="9.5" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2"></circle>' +
+          '<circle class="rx-buf-ring-fg" cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="59.6903" stroke-dashoffset="59.6903" stroke-linecap="round" style="transition:stroke-dashoffset 140ms linear;"></circle>' +
+          '</svg>' +
+          '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>' +
+          '</span>';
         const isBufferActiveForCur = () => Boolean(window.__rxBufferFullEpKey === getWatchEpisodeKey() && window.__rxBufferFullActive);
+        if (window.__rxBufferFullActive && window.__rxBufferFullEpKey && window.__rxBufferFullEpKey !== getWatchEpisodeKey()) {
+          window.__rxBufferFullActive = false;
+          window.__rxBufferFullEpKey = '';
+          window.__rxBufferProgress = 0;
+        }
         ensureSlot(
           'reanimex-buffer',
-          'Buffer Video Ahead for Smooth Playback',
-          isBufferActiveForCur() ? 'Buffering' : 'Buffer',
-          bufferZapSvg,
+          'Buffer Full Video Ahead for Smooth Playback',
+          'Buffer',
+          bufferRingSvg,
           (btn) => {
             const curEp = getWatchEpisodeKey();
             if (window.__reanimexInlineActive) {
@@ -3655,9 +3699,10 @@
             }
             window.__rxBufferFullActive = true;
             window.__rxBufferFullEpKey = curEp;
-            btn.classList.add('text-primary');
-            const lbl = btn.querySelector('span:last-child');
-            if (lbl) lbl.textContent = 'Buffering';
+            window.__rxBufferProgress = 0;
+            if (typeof window.__rxPaintWatchBufferRing === 'function') {
+              window.__rxPaintWatchBufferRing(0.02);
+            }
             const iframes = Array.from(document.querySelectorAll('iframe'));
             const activePlayer = iframes.find((f) => {
               try { const r = f.getBoundingClientRect(); return r.width >= 200 && r.height >= 120; } catch (_) { return false; }
@@ -3670,7 +3715,7 @@
                   f.contentWindow.postMessage({ type: 'REANIMEX_BUFFER_CURRENT_EP', requestId: reqId, episodeKey: curEp }, '*');
                 } catch (_) {}
               });
-              showWatchToast('Buffering video ahead for smooth playback…', true);
+              showWatchToast('Buffering full video ahead…', true);
             } else {
               stopWatchBuffer(true);
               showWatchToast('Player not ready yet — wait a moment', false);
@@ -3678,6 +3723,9 @@
           },
           isBufferActiveForCur
         );
+        if (typeof window.__rxPaintWatchBufferRing === 'function') {
+          window.__rxPaintWatchBufferRing(isBufferActiveForCur() ? (window.__rxBufferProgress || 0.02) : 0);
+        }
 
         // Show clean restore pills in edit mode whenever either custom button is hidden
         // Only rebuild restoreWrap when hidden-state signature actually changes (prevents infinite MutationObserver loop!)
@@ -3778,11 +3826,11 @@
 
   if (baseCfg.bufferBoost !== false) {
     const HLS_BOOST = {
-      maxBufferLength: 300,
-      maxMaxBufferLength: 900,
-      maxBufferSize: 300 * 1000 * 1000,
-      backBufferLength: 90,
-      startFragPrefetch: true,
+      maxBufferLength: 30,
+      maxMaxBufferLength: 60,
+      maxBufferSize: 60 * 1000 * 1000,
+      backBufferLength: 30,
+      startFragPrefetch: false,
       enableWorker: true
     };
 
@@ -4575,6 +4623,8 @@
             inst.on(ev.MANIFEST_PARSED, (_e, data) => {
               if (destroyed) return;
               manifestParsedSeen = true;
+              window.__rxDiskCacheRatio = 0;
+              if (typeof window.__rxSyncGrayBufferedBar === 'function') window.__rxSyncGrayBufferedBar();
               const liveTracks = (data && Array.isArray(data.audioTracks)) ? data.audioTracks
                 : (Array.isArray(inst.audioTracks) ? inst.audioTracks : null);
               if (explicitAudioTracksArraySeen || (liveTracks !== null && (manifestLoadedSeen || liveTracks.length > 0))) {
@@ -4647,6 +4697,8 @@
     if (ev.source !== window.top || !isTrustedSiteOrigin(ev.origin)) return;
     if (d.type === 'REANIMEX_CANCEL_BUFFER') {
       window.__rxBufferActiveInFrame = false;
+      window.__rxDiskCacheRatio = 0;
+      if (typeof window.__rxSyncGrayBufferedBar === 'function') window.__rxSyncGrayBufferedBar();
       return;
     }
     if (d.type === 'REANIMEX_BUFFER_CURRENT_EP') {
@@ -4832,16 +4884,54 @@
       }
     } else if (d.type === 'REANIMEX_CACHE_PROGRESS') {
       // Never inject sibling elements or alter .art-progress positioning (keeps native tap & drag seeking 100% intact).
-      // Gently expand native .art-progress-loaded width only if disk cache is ahead of browser buffer.
-      const p = document.querySelector('.art-video-player');
-      const loaded = p && p.querySelector('.art-progress-loaded');
-      if (loaded) {
-        const pct = Math.max(0, Math.min(100, (Number(d.ratio) || 0) * 100));
-        const cur = parseFloat(loaded.style.width) || 0;
-        if (pct > cur) loaded.style.width = pct.toFixed(1) + '%';
+      // Persist disk cache ratio and merge with live video.buffered so ArtPlayer never overwrites the gray bar back down.
+      window.__rxDiskCacheRatio = Math.max(0, Math.min(1, Number(d.ratio) || 0));
+      if (typeof window.__rxSyncGrayBufferedBar === 'function') {
+        window.__rxSyncGrayBufferedBar();
       }
     }
   });
+
+  // Keep ArtPlayer's native gray .art-progress-loaded bar accurately synced to max(browserBuffered, diskCached)
+  window.__rxDiskCacheRatio = 0;
+  window.__rxSyncGrayBufferedBar = () => {
+    try {
+      const p = document.querySelector('.art-video-player');
+      if (!p) return;
+      const loaded = p.querySelector('.art-progress-loaded');
+      const v = p.querySelector('video');
+      if (v && !v.__rxBufBarBound) {
+        v.__rxBufBarBound = true;
+        const onSync = () => { try { window.__rxSyncGrayBufferedBar(); } catch (_) {} };
+        const onReset = () => { try { window.__rxDiskCacheRatio = 0; window.__rxSyncGrayBufferedBar(); } catch (_) {} };
+        v.addEventListener('progress', onSync, { passive: true });
+        v.addEventListener('timeupdate', onSync, { passive: true });
+        v.addEventListener('seeked', onSync, { passive: true });
+        v.addEventListener('emptied', onReset, { passive: true });
+        v.addEventListener('loadstart', onReset, { passive: true });
+      }
+      if (!loaded) return;
+      let browserPct = 0;
+      if (v && Number.isFinite(v.duration) && v.duration > 0 && v.buffered && v.buffered.length > 0) {
+        const ct = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+        let bestEnd = 0;
+        for (let i = 0; i < v.buffered.length; i++) {
+          const s = v.buffered.start(i);
+          const e = v.buffered.end(i);
+          if (ct >= s - 1 && ct <= e + 1) {
+            bestEnd = Math.max(bestEnd, e);
+          } else if (e > bestEnd && s <= ct + 1) {
+            bestEnd = e;
+          }
+        }
+        if (bestEnd === 0) bestEnd = v.buffered.end(v.buffered.length - 1);
+        browserPct = Math.max(0, Math.min(100, (bestEnd / v.duration) * 100));
+      }
+      const diskPct = Math.max(0, Math.min(100, (Number(window.__rxDiskCacheRatio) || 0) * 100));
+      const mergedPct = Math.max(browserPct, diskPct);
+      loaded.style.width = mergedPct.toFixed(1) + '%';
+    } catch (_) {}
+  };
 
   // Override native browser Video PiP so tapping Re:ANIME's fullscreen PiP button launches
   // Re:anime X's True Android Activity PiP (preserving soft .ass / libass subtitles!)
@@ -4868,6 +4958,7 @@
   const initArtPlayerEnhancements = (player) => {
     if (artPlayerInitialized || !player) return;
     artPlayerInitialized = true;
+    setTimeout(() => { try { if (typeof window.__rxSyncGrayBufferedBar === 'function') window.__rxSyncGrayBufferedBar(); } catch (_) {} }, 350);
 
     // Extract ALL subtitle tracks directly from live ArtPlayer instances/settings (catches flixcloud encrypted configs!)
     (function harvestArtPlayerSubtitles() {

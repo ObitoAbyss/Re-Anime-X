@@ -127,8 +127,9 @@ class HlsPrefetchEngine(
 ) {
     private val appContext = context.applicationContext
 
-    // Engine 1: Temporary LRU FastStream online buffer (strictly isolated from Offline Downloads)
-    private val cacheDir = File(context.filesDir, "faststream_buffer").apply { mkdirs() }
+    // Engine 1: Temporary session-only online buffer in cacheDir (auto-wiped on app start/close & episode switch)
+    private val cacheDir = File(context.cacheDir, "faststream_buffer").apply { mkdirs() }
+    private val legacyFastStreamDir = File(context.filesDir, "faststream_buffer")
     private val legacyCacheDir = File(context.filesDir, "hls_persistent_cache").apply { mkdirs() }
     private val indexFile = File(cacheDir, "cache_index.json")
     // Engine 2: Dedicated Offline Stream-Append Downloader (offline_episodes/<epHash>/video.ts)
@@ -152,6 +153,7 @@ class HlsPrefetchEngine(
     private val lastProgressEmitMs = ConcurrentHashMap<String, Long>()
 
     @Volatile var activeEpisodeKey: String = ""
+    @Volatile private var activeBufferEpisodeKey: String = ""
     @Volatile var preferredQuality: String = "auto"
     @Volatile var downloadSubsMode: String = com.obitoabyss.reanimex.data.SitePrefs.DL_SUBS_ALL
     @Volatile var downloadAllAudio: Boolean = true
@@ -303,6 +305,8 @@ class HlsPrefetchEngine(
             packEpisodeDirToMkv(epKey, epDir, originatingGen)
         }
         scope.launch {
+            clearSessionBufferInternal()
+            runCatching { if (legacyFastStreamDir.exists()) legacyFastStreamDir.deleteRecursively() }
             loadIndex()
             sweepExpiredAndTrim()
         }
@@ -1859,7 +1863,7 @@ class HlsPrefetchEngine(
         if (cacheReset) {
             logger.log("HLS", "Secondary audio fingerprint changed for '${manifest.name}' (${manifest.renditionId}); wiped stale tmp_audio cache")
         }
-        val workers = audioWorkerCount.coerceIn(2, 6)
+        val workers = offlineEngine.configuredWorkerCount.coerceIn(4, 20)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val firstFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val completedSegs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1933,6 +1937,38 @@ class HlsPrefetchEngine(
                                     iv[b] = (sVal and 0xFFL).toByte()
                                     sVal = sVal ushr 8
                                 }
+                            }
+                            if (rawFile.length() <= 8L * 1024L * 1024L) {
+                                val plainBytes = Aes128StreamDecryptor.decryptFileToBytes(rawFile, keyBytes, iv).getOrNull()
+                                runCatching { rawFile.delete() }
+                                if (plainBytes == null || plainBytes.isEmpty()) {
+                                    lastErr = "Segment #$idx AES-128 decryption failed"
+                                    firstFailure.compareAndSet(null, lastErr)
+                                    return@submit
+                                }
+                                val memCheck = MpegTsValidator.validateBytes(plainBytes, plainBytes.size)
+                                if (memCheck is MpegTsValidator.ValidationResult.Valid) {
+                                    val startOff = memCheck.syncOffset
+                                    val outLen = plainBytes.size - startOff
+                                    if (outLen > 0) {
+                                        val tmpSf = File(tmpDir, "seg_${idx}.ts.tmp")
+                                        val writeOk = runCatching {
+                                            java.io.FileOutputStream(tmpSf).use { fos -> fos.write(plainBytes, startOff, outLen) }
+                                            if (sf.exists()) sf.delete()
+                                            tmpSf.renameTo(sf)
+                                        }.getOrDefault(false)
+                                        if (writeOk) {
+                                            segFiles[idx] = sf to 0
+                                            segSucceeded = true
+                                            onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                                            continue
+                                        }
+                                        runCatching { tmpSf.delete() }
+                                    }
+                                }
+                                lastErr = "Segment #$idx invalid TS (${(memCheck as? MpegTsValidator.ValidationResult.Invalid)?.reason ?: "write failed"})"
+                                runCatching { sf.delete() }
+                                continue
                             }
                             val decOk = runCatching {
                                 val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
@@ -2218,7 +2254,7 @@ class HlsPrefetchEngine(
         }
         val baseDir = epDir ?: destFile.parentFile ?: File(appContext.cacheDir, "tmp_aud")
         val (tmpDir, _) = SecondaryAudioCacheHelper.prepareTmpDir(baseDir, renditionId.ifBlank { destFile.nameWithoutExtension }, fp)
-        val workers = audioWorkerCount.coerceIn(2, 6)
+        val workers = offlineEngine.configuredWorkerCount.coerceIn(4, 20)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
         val failedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -2249,7 +2285,7 @@ class HlsPrefetchEngine(
                                 req = req,
                                 dest = rawFile,
                                 maxBytes = 32L * 1024L * 1024L,
-                                maxRetries = 3,
+                                maxRetries = 5,
                                 proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
                                 proxy = localProxyFallback,
                                 forceProxy = forceLocalProxyDebug
@@ -3210,16 +3246,26 @@ class HlsPrefetchEngine(
             return
         }
 
-        // Engine 1: Lightweight on-demand online buffer only (isolated from Offline Downloads)
+        // Engine 1: Session-only full-episode on-demand buffer (isolated from Offline Downloads)
+        if (!hasEnoughDiskSpace(300L)) {
+            logger.log("HLS", "ON_DEMAND_BUFFER skipped: less than 300 MB free device storage", isError = true)
+            return
+        }
+        val prevBufEp = activeBufferEpisodeKey
+        if (epKey.isNotBlank() && prevBufEp.isNotBlank() && prevBufEp != epKey) {
+            cancelAllEngine1Prefetches()
+            clearSessionBufferInternal()
+        }
+        if (epKey.isNotBlank()) activeBufferEpisodeKey = epKey
+
         val effectiveStart = startIndex
         val safeStart = effectiveStart.coerceIn(0, (urls.size - 1).coerceAtLeast(0))
         val remaining = urls.subList(safeStart, urls.size)
 
         logger.hlsPlaylists.incrementAndGet()
-        val maxSegsForBudget = (maxCacheBytes / (2L * 1024L * 1024L)).toInt().coerceIn(24, 300)
-        val targetBatch = remaining.take(maxSegsForBudget)
+        val targetBatch = remaining
         val trackTag = if (isAudioTrack) "AUDIO" else "VIDEO"
-        logger.log("HLS", "ON_DEMAND_BUFFER ($trackTag): buffering ${targetBatch.size}/${urls.size} segments from #$safeStart${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
+        logger.log("HLS", "ON_DEMAND_BUFFER ($trackTag): buffering full remaining ${targetBatch.size}/${urls.size} segments from #$safeStart${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
         val batchDurs = if (durations != null && durations.size == urls.size) {
             durations.subList(safeStart, (safeStart + targetBatch.size).coerceAtMost(durations.size))
         } else emptyList()
@@ -3725,10 +3771,7 @@ class HlsPrefetchEngine(
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
         saveIndexJob?.cancel()
-        if (indexDirty) {
-            indexDirty = false
-            synchronized(indexLock) { saveIndexLocked() }
-        }
+        clearSessionBufferInternal()
         scope.coroutineContext[Job]?.cancel()
     }
 
@@ -3951,9 +3994,11 @@ class HlsPrefetchEngine(
             var total = keptFiles.sumOf { it.length() }
             val targetBytes = (maxCacheBytes * 0.85).toLong()
             if (total > maxCacheBytes) {
+                val activeBufEp = activeBufferEpisodeKey
                 val unpinned = keptFiles.filter { f ->
                     val m = metaByKey[f.name]
-                    !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
+                    val isActiveBuf = activeBufEp.isNotBlank() && m?.episodeKey == activeBufEp
+                    !isActiveBuf && !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
                 }.sortedBy { it.lastModified() }
 
                 for (f in unpinned) {
@@ -3985,6 +4030,19 @@ class HlsPrefetchEngine(
             ?.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
             ?.sumOf { it.length() }
             ?: 0L
+    }
+
+    private fun clearSessionBufferInternal() {
+        runCatching {
+            activeBufferEpisodeKey = ""
+            metaByKey.clear()
+            keyByEpisodeSeg.clear()
+            lastProgressEmitMs.clear()
+            cacheDir.listFiles()?.forEach { f ->
+                runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+            }
+            indexDirty = false
+        }
     }
 
     fun clearCache(includePinned: Boolean = false) {
