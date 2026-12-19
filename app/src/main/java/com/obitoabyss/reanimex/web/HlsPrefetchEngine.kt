@@ -870,8 +870,11 @@ class HlsPrefetchEngine(
         }
     }
 
+    private val inFlightFontNames = ConcurrentHashMap.newKeySet<String>()
+
     fun cacheCustomSubtitleFonts(fontUrls: List<String>, referer: String?, episodeKey: String = activeEpisodeKey) {
         if (fontUrls.isEmpty()) return
+        if (downloadSubsMode == SitePrefs.DL_SUBS_NONE) return
         val cleanEpKey = episodeKey.trim()
         scope.launch {
             val globalFontDir = File(appContext.filesDir, "mpv_fonts").apply { mkdirs() }
@@ -886,46 +889,65 @@ class HlsPrefetchEngine(
                 if (!lowerClean.endsWith(".ttf") && !lowerClean.endsWith(".otf") &&
                     !lowerClean.endsWith(".woff") && !lowerClean.endsWith(".woff2")
                 ) continue
-                val epDest = epFontDir?.let { File(it, cleanName) }
+                val epDest = epFontDir?.let { File(it, lowerClean) }
                 if (epDest != null && epDest.exists() && epDest.length() > 1_024L) continue
-                val globalDest = File(globalFontDir, cleanName)
-                if (globalDest.exists() && globalDest.length() > 1_024L) {
+                val globalDest = File(globalFontDir, lowerClean)
+                val legacyGlobal = if (cleanName != lowerClean) File(globalFontDir, cleanName) else null
+                val existingGlobal = when {
+                    globalDest.exists() && globalDest.length() > 1_024L -> globalDest
+                    legacyGlobal != null && legacyGlobal.exists() && legacyGlobal.length() > 1_024L -> legacyGlobal
+                    else -> null
+                }
+                if (existingGlobal != null) {
                     if (epDest != null) {
                         runCatching {
-                            globalDest.copyTo(epDest, overwrite = true)
+                            existingGlobal.copyTo(epDest, overwrite = true)
                             if (lowerClean.endsWith(".woff")) unpackWoff1ToSfnt(epDest)
                         }
                     }
                     continue
                 }
-                if (epDest == null && globalDest.exists() && globalDest.length() > 1_024L) continue
-                runCatching {
-                    val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 15_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                        if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { inp -> globalDest.outputStream().use { out -> inp.copyTo(out) } }
-                            logger.log("HLS", "Cached ASS font: ${globalDest.name} (${globalDest.length() / 1024} KB)")
-                            if (epDest != null) {
-                                runCatching { globalDest.copyTo(epDest, overwrite = true) }
-                            }
-                            if (lowerClean.endsWith(".woff")) {
-                                unpackWoff1ToSfnt(globalDest)?.let { unpacked ->
-                                    if (epFontDir != null) {
-                                        runCatching { unpacked.copyTo(File(epFontDir, unpacked.name), overwrite = true) }
+                if (!inFlightFontNames.add(lowerClean)) continue
+                try {
+                    runCatching {
+                        val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8_000
+                            readTimeout = 15_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "Mozilla/5.0")
+                            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+                        }
+                        try {
+                            if (conn.responseCode in 200..299) {
+                                val tmpFont = File(globalFontDir, "$lowerClean.tmp")
+                                conn.inputStream.use { inp -> tmpFont.outputStream().use { out -> inp.copyTo(out) } }
+                                if (tmpFont.length() > 1_024L) {
+                                    if (!tmpFont.renameTo(globalDest)) {
+                                        tmpFont.copyTo(globalDest, overwrite = true)
+                                        tmpFont.delete()
                                     }
-                                    logger.log("HLS", "Unpacked WOFF1 font for libass: ${unpacked.name} (${unpacked.length() / 1024} KB)")
+                                    logger.log("HLS", "Cached ASS font: ${globalDest.name} (${globalDest.length() / 1024} KB)")
+                                    if (epDest != null) {
+                                        runCatching { globalDest.copyTo(epDest, overwrite = true) }
+                                    }
+                                    if (lowerClean.endsWith(".woff")) {
+                                        unpackWoff1ToSfnt(globalDest)?.let { unpacked ->
+                                            if (epFontDir != null) {
+                                                runCatching { unpacked.copyTo(File(epFontDir, unpacked.name), overwrite = true) }
+                                            }
+                                            logger.log("HLS", "Unpacked WOFF1 font for libass: ${unpacked.name} (${unpacked.length() / 1024} KB)")
+                                        }
+                                    }
+                                } else {
+                                    tmpFont.delete()
                                 }
                             }
+                        } finally {
+                            conn.disconnect()
                         }
-                    } finally {
-                        conn.disconnect()
                     }
+                } finally {
+                    inFlightFontNames.remove(lowerClean)
                 }
             }
         }
@@ -3102,7 +3124,8 @@ class HlsPrefetchEngine(
         mediaSequence: Long = 0L,
         hasDiscontinuity: Boolean = false,
         normalizedManifest: NormalizedTrackManifest? = null,
-        originatingGeneration: Long = 0L
+        originatingGeneration: Long = 0L,
+        userExplicitBuffer: Boolean = false
     ) {
         if (urls.isEmpty()) return
         val epKey = episodeKey?.trim().orEmpty().ifBlank { if (fromBackground) "" else activeEpisodeKey }
@@ -3177,49 +3200,26 @@ class HlsPrefetchEngine(
             return
         }
 
-        // Skip Engine 1 completely when episode is already saved/owned/downloading in Engine 2
+        // On-demand Buffer firewall: Engine 1 NEVER auto-prefetches during normal watching.
+        // It only runs when the user explicitly taps the watch-page Buffer button, and yields
+        // completely whenever any Engine 2 offline download is active.
+        if (!userExplicitBuffer) {
+            return
+        }
         if (alreadyPackedMedia || currentOwner != DownloadOwner.NONE || offlineEngine.hasAnyActiveDownload() || (epKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(epKey))) {
             return
         }
 
-        // Engine 1: Temporary FastStream online buffer only
+        // Engine 1: Lightweight on-demand online buffer only (isolated from Offline Downloads)
         val effectiveStart = startIndex
         val safeStart = effectiveStart.coerceIn(0, (urls.size - 1).coerceAtLeast(0))
         val remaining = urls.subList(safeStart, urls.size)
 
-        val batch: List<String> = when {
-            forceFull || preloadMode == SitePrefs.PRELOAD_FULL -> remaining
-            preloadMode == SitePrefs.PRELOAD_HALF -> {
-                val halfCount = ((urls.size + 1) / 2).coerceAtLeast(10)
-                remaining.take(halfCount)
-            }
-            else -> {
-                val targetSecs = manualSeconds.coerceIn(10, 3600).toDouble()
-                if (durations != null && durations.size == urls.size) {
-                    val out = ArrayList<String>()
-                    var acc = 0.0
-                    for (i in safeStart until urls.size) {
-                        out.add(urls[i])
-                        acc += durations[i].coerceAtLeast(2.0)
-                        if (acc >= targetSecs) break
-                    }
-                    out
-                } else {
-                    val estCount = (targetSecs / 5.0).toInt().coerceIn(8, remaining.size)
-                    remaining.take(estCount)
-                }
-            }
-        }
-
         logger.hlsPlaylists.incrementAndGet()
-        val modeLabel = if (forceFull) "FULL" else preloadMode.uppercase()
-        // Engine 1 (FastStream online buffer) is strictly isolated from Offline Downloads:
-        // never mark offline episodes as isDownloading, and respect the user's selected preload mode
-        // (Manual / Half Ep / Full Ep) bounded safely by the configured Max MB cache limit.
-        val maxSegsForBudget = (maxCacheBytes / (2L * 1024L * 1024L)).toInt().coerceAtLeast(12)
-        val targetBatch = batch.take(maxSegsForBudget)
+        val maxSegsForBudget = (maxCacheBytes / (2L * 1024L * 1024L)).toInt().coerceIn(24, 300)
+        val targetBatch = remaining.take(maxSegsForBudget)
         val trackTag = if (isAudioTrack) "AUDIO" else "VIDEO"
-        logger.log("HLS", "LEVEL_LOADED ($modeLabel/$trackTag): buffering ${targetBatch.size}/${urls.size} segments${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
+        logger.log("HLS", "ON_DEMAND_BUFFER ($trackTag): buffering ${targetBatch.size}/${urls.size} segments from #$safeStart${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
         val batchDurs = if (durations != null && durations.size == urls.size) {
             durations.subList(safeStart, (safeStart + targetBatch.size).coerceAtMost(durations.size))
         } else emptyList()
@@ -3257,6 +3257,9 @@ class HlsPrefetchEngine(
             ?.value
 
         if (path.endsWith(".m3u8") || lowerUrl.contains(".m3u8")) {
+            // Never hijack live .m3u8 playlists during normal foreground watching (preserves CDN cookies,
+            // headers, and redirects so online playback never fails with TypeError: Failed to fetch).
+            if (!fromBackground) return null
             return handlePlaylist(url, request.requestHeaders, origin, effectiveEpKey, originatingGeneration, fromBackground)
         }
 
@@ -3291,11 +3294,11 @@ class HlsPrefetchEngine(
             }
         }
 
-        // 3. Await in-flight prefetch with bounded 1.2s timeout
+        // 3. Await in-flight prefetch with tight 350ms cap so WebView's IO thread never stalls
         val pending = inFlight[exactKey]
         if (pending != null) {
             val file = runCatching {
-                runBlocking { withTimeoutOrNull(INFLIGHT_AWAIT_MS) { pending.await() } }
+                runBlocking { withTimeoutOrNull(minOf(INFLIGHT_AWAIT_MS, 350L)) { pending.await() } }
             }.getOrNull()
             if (file != null && file.exists() && file.length() > 0L) {
                 return serveHit(file, path, origin)
@@ -3355,68 +3358,8 @@ class HlsPrefetchEngine(
             }
         }
 
-        val isEngine2Downloading = offlineEngine.hasAnyActiveDownload() ||
-            (effectiveEpKey.isNotBlank() && (offlineEngine.isEpisodeActivelyDownloading(effectiveEpKey) || ownershipRegistry.currentOwner(effectiveEpKey) != DownloadOwner.NONE))
-        if (!fromBackground && !isEngine2Downloading && text.contains("#EXTINF", ignoreCase = true)) {
-            val baseUri = runCatching { URI(url) }.getOrNull()
-            if (baseUri != null) {
-                val epKeyNow = effectiveEpKey
-                val isPinnedNow = epKeyNow.isNotBlank() && pinnedEpisodes.contains(epKeyNow)
-                val limit = if (isPinnedNow) 2000 else 40
-                val segEntries = mutableListOf<Pair<String, Double>>()
-                var pendingDur = 6.0
-                var detectedKeyUrl = ""
-                var detectedKeyIv = ""
-                for (rawLine in text.lineSequence()) {
-                    val line = rawLine.trim()
-                    if (line.isEmpty()) continue
-                    if (line.startsWith("#EXT-X-KEY:", ignoreCase = true)) {
-                        val methodMatch = Regex("""METHOD=([^,\s]+)""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
-                        when {
-                            methodMatch == "NONE" -> {
-                                detectedKeyUrl = ""
-                                detectedKeyIv = ""
-                            }
-                            methodMatch == "AES-128" || line.contains("AES-128", ignoreCase = true) -> {
-                                val uriM = Regex("URI=\"([^\"]+)\"").find(line)
-                                val rawKeyUri = uriM?.groupValues?.getOrNull(1).orEmpty()
-                                if (rawKeyUri.isNotBlank()) {
-                                    detectedKeyUrl = runCatching { baseUri.resolve(rawKeyUri).toString() }.getOrDefault(rawKeyUri)
-                                }
-                                val ivM = Regex("IV=(0x[0-9a-fA-F]+)").find(line)
-                                detectedKeyIv = ivM?.groupValues?.getOrNull(1).orEmpty()
-                            }
-                        }
-                    } else if (line.startsWith("#EXTINF:", ignoreCase = true)) {
-                        val durStr = line.substringAfter(":").substringBefore(",").trim()
-                        pendingDur = durStr.toDoubleOrNull()?.coerceIn(0.5, 60.0) ?: 6.0
-                    } else if (!line.startsWith("#")) {
-                        val resolved = runCatching { baseUri.resolve(line).toString() }.getOrNull()
-                        if (resolved != null) {
-                            segEntries.add(resolved to pendingDur)
-                            pendingDur = 6.0
-                            if (segEntries.size >= limit) break
-                        }
-                    }
-                }
-
-                if (segEntries.isNotEmpty()) {
-                    logger.hlsPlaylists.incrementAndGet()
-                    logger.log("HLS", "Playlist parsed: prefetching ${segEntries.size} segments (pinned=$isPinnedNow${if (detectedKeyUrl.isNotBlank()) ", AES-128" else ""})")
-                    schedulePrefetch(
-                        urls = segEntries.map { it.first },
-                        headers = headers,
-                        episodeKey = epKeyNow,
-                        totalEpisodeSegs = segEntries.size,
-                        durations = segEntries.map { it.second },
-                        isAudioTrack = false,
-                        keyUrl = detectedKeyUrl,
-                        keyIvHex = detectedKeyIv,
-                        originatingGeneration = originatingGeneration
-                    )
-                }
-            }
-        }
+        // Automatic Engine 1 playlist prefetching is intentionally disabled to save bandwidth.
+        // Online buffering only starts when the user explicitly taps the watch-page Buffer button.
 
         return WebResourceResponse(
             "application/vnd.apple.mpegurl",
@@ -3600,8 +3543,9 @@ class HlsPrefetchEngine(
 
                     val out = File(playlistsDir, "${epHash}${suffix}.m3u8")
                     // Never overwrite a fuller saved playlist with a shorter mid-episode slice!
-                    val existingSegCount = if (out.exists()) out.readLines().count { it.startsWith("https://offline.reanimex.local/seg/") } else 0
-                    if (existingSegCount > segmentUrls.size && out.readText(Charsets.UTF_8).contains("#EXT-X-KEY:", ignoreCase = true)) {
+                    val existingText = if (out.exists()) out.readText(Charsets.UTF_8) else ""
+                    val existingSegCount = if (existingText.isNotEmpty()) existingText.lineSequence().count { it.startsWith("https://offline.reanimex.local/seg/") } else 0
+                    if (existingSegCount > segmentUrls.size && existingText.contains("#EXT-X-KEY:", ignoreCase = true)) {
                         return@synchronized
                     }
                     val maxDur = (durations.maxOrNull()?.let { kotlin.math.ceil(it).toInt() } ?: 10).coerceAtLeast(10)
@@ -3645,7 +3589,7 @@ class HlsPrefetchEngine(
         }
     }
 
-    private fun cancelAllEngine1Prefetches() {
+    fun cancelAllEngine1Prefetches() {
         val allKeys = activeEpisodeJobs.keys.toList()
         allKeys.forEach { cancelPrefetchJobsForEpisode(it) }
     }
@@ -4382,6 +4326,8 @@ class HlsPrefetchEngine(
                 error("Unable to classify extension stream type for $url (probe inconclusive)")
             }
             ExtensionStreamType.HLS -> {
+                // Transfer ownership to EXTENSION_HLS immediately before fetching playlists
+                // so a transient playlist timeout/502 retries cleanly without re-resolving.
                 onHlsResolved?.invoke()
             }
         }

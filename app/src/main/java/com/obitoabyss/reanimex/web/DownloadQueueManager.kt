@@ -55,7 +55,10 @@ data class QueuedDownloadItem(
     val errorMessage: String? = null,
     val seasonHint: String? = null,
     val downloadAllAudioOverride: Boolean? = null,
-    val defaultAudioLangOverride: String? = null
+    val defaultAudioLangOverride: String? = null,
+    val qualityOverride: String? = null,
+    val downloadMethodOverride: String? = null,
+    val downloadSubsModeOverride: String? = null
 )
 
 /**
@@ -102,7 +105,10 @@ class DownloadQueueManager(
                     errorMessage = null,
                     seasonHint = item.seasonHint ?: existing.seasonHint,
                     downloadAllAudioOverride = item.downloadAllAudioOverride ?: existing.downloadAllAudioOverride,
-                    defaultAudioLangOverride = item.defaultAudioLangOverride ?: existing.defaultAudioLangOverride
+                    defaultAudioLangOverride = item.defaultAudioLangOverride ?: existing.defaultAudioLangOverride,
+                    qualityOverride = item.qualityOverride ?: existing.qualityOverride,
+                    downloadMethodOverride = item.downloadMethodOverride ?: existing.downloadMethodOverride,
+                    downloadSubsModeOverride = item.downloadSubsModeOverride ?: existing.downloadSubsModeOverride
                 )
             } else {
                 items.add(item.copy(episodeKey = cleanKey, status = DownloadStatus.QUEUED))
@@ -125,7 +131,12 @@ class DownloadQueueManager(
                         items[idx] = existing.copy(
                             status = DownloadStatus.QUEUED,
                             errorMessage = null,
-                            seasonHint = item.seasonHint ?: existing.seasonHint
+                            seasonHint = item.seasonHint ?: existing.seasonHint,
+                            downloadAllAudioOverride = item.downloadAllAudioOverride ?: existing.downloadAllAudioOverride,
+                            defaultAudioLangOverride = item.defaultAudioLangOverride ?: existing.defaultAudioLangOverride,
+                            qualityOverride = item.qualityOverride ?: existing.qualityOverride,
+                            downloadMethodOverride = item.downloadMethodOverride ?: existing.downloadMethodOverride,
+                            downloadSubsModeOverride = item.downloadSubsModeOverride ?: existing.downloadSubsModeOverride
                         )
                     }
                 } else {
@@ -336,6 +347,9 @@ class DownloadQueueManager(
                         if (!q.seasonHint.isNullOrBlank()) put("seasonHint", q.seasonHint)
                         q.downloadAllAudioOverride?.let { put("downloadAllAudioOverride", it) }
                         if (!q.defaultAudioLangOverride.isNullOrBlank()) put("defaultAudioLangOverride", q.defaultAudioLangOverride)
+                        if (!q.qualityOverride.isNullOrBlank()) put("qualityOverride", q.qualityOverride)
+                        if (!q.downloadMethodOverride.isNullOrBlank()) put("downloadMethodOverride", q.downloadMethodOverride)
+                        if (!q.downloadSubsModeOverride.isNullOrBlank()) put("downloadSubsModeOverride", q.downloadSubsModeOverride)
                     }
                 )
             }
@@ -388,7 +402,10 @@ class DownloadQueueManager(
                             errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
                             seasonHint = o.optString("seasonHint").takeIf { it.isNotBlank() },
                             downloadAllAudioOverride = if (o.has("downloadAllAudioOverride")) o.optBoolean("downloadAllAudioOverride") else null,
-                            defaultAudioLangOverride = o.optString("defaultAudioLangOverride").takeIf { it.isNotBlank() }
+                            defaultAudioLangOverride = o.optString("defaultAudioLangOverride").takeIf { it.isNotBlank() },
+                            qualityOverride = o.optString("qualityOverride").takeIf { it.isNotBlank() },
+                            downloadMethodOverride = o.optString("downloadMethodOverride").takeIf { it.isNotBlank() },
+                            downloadSubsModeOverride = o.optString("downloadSubsModeOverride").takeIf { it.isNotBlank() }
                         )
                     )
                 }

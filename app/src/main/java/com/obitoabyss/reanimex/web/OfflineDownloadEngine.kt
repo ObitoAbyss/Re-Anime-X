@@ -296,7 +296,7 @@ class OfflineDownloadEngine(
                     val hasFinal = File(epDir, "episode.mkv").exists() || File(epDir, "episode.mp4").exists()
                     if (hasFinal) {
                         epDir.listFiles()?.forEach { f ->
-                            if (f.name.endsWith(".part") || f.name.endsWith(".tmp")) f.delete()
+                            if (f.name.endsWith(".part") || f.name.endsWith(".tmp") || f.name.endsWith(".legacy.bak")) f.delete()
                         }
                     }
                 } }
@@ -560,6 +560,11 @@ class OfflineDownloadEngine(
                 return@withCurrentGeneration null
             }
             onCleanupAfterSidecar()
+            runCatching {
+                (finalMkvFile.parentFile ?: existingEpisodeDirFor(clean)).listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".legacy.bak")) f.delete()
+                }
+            }
             val meta = episodesByKey[clean]
             if (meta != null) {
                 val finalBytes = finalMkvFile.length()
@@ -731,7 +736,7 @@ class OfflineDownloadEngine(
             }
             val meta = episodesByKey[clean]
             val prev = _progressMap.value[clean]
-            val diskBytes = computeEpisodeDirBytes(existingEpisodeDirFor(clean))
+            val diskBytes = computeMediaBytesOnly(existingEpisodeDirFor(clean))
             if (meta != null || prev != null) {
                 val baseState = prev ?: DownloadProgressState(
                     episodeKey = clean,
@@ -1160,36 +1165,35 @@ class OfflineDownloadEngine(
         val segments = manifest.segments
         val totalSegs = segments.size
 
-        // Crash-safe checkpoint recovery with manifest fingerprint & trailing-byte truncation
-        val savedMeta = readMetaJson(dir)
-        val savedLastIdx = savedMeta?.optInt("lastWritten_${trackPrefix}_idx", -1) ?: -1
-        val savedCommittedBytes = savedMeta?.optLong("committedBytes_${trackPrefix}", -1L) ?: -1L
-        val savedFingerprint = savedMeta?.optString("manifestFingerprint_${trackPrefix}", "") ?: ""
+        // Crash-safe checkpoint recovery serialized with trackMutex so a rapid Pause -> Resume
+        // always waits for any prior writerJob to finish flushing its paused checkpoint first.
+        val (startIdx, initialBytes) = trackMutexFor(jobKey).withLock {
+            val savedMeta = readMetaJson(dir)
+            val savedLastIdx = savedMeta?.optInt("lastWritten_${trackPrefix}_idx", -1) ?: -1
+            val savedCommittedBytes = savedMeta?.optLong("committedBytes_${trackPrefix}", -1L) ?: -1L
+            val savedFingerprint = savedMeta?.optString("manifestFingerprint_${trackPrefix}", "") ?: ""
 
-        val startIdx: Int
-        val initialBytes: Long
-        if (savedLastIdx >= 0 && savedLastIdx < totalSegs &&
-            savedCommittedBytes > 0L &&
-            savedFingerprint == manifest.fingerprint &&
-            partFile.exists() && partFile.length() >= savedCommittedBytes
-        ) {
-            // Truncate any uncommitted trailing bytes written before a prior crash!
-            if (partFile.length() > savedCommittedBytes) {
-                runCatching { RandomAccessFile(partFile, "rw").use { it.setLength(savedCommittedBytes) } }
-                logger.log("DL", "Truncated uncommitted trailing bytes on resume ($trackPrefix): $cleanKey")
+            if (savedLastIdx >= 0 && savedLastIdx < totalSegs &&
+                savedCommittedBytes > 0L &&
+                savedFingerprint == manifest.fingerprint &&
+                partFile.exists() && partFile.length() >= savedCommittedBytes
+            ) {
+                // Truncate any uncommitted trailing bytes written before a prior crash!
+                if (partFile.length() > savedCommittedBytes) {
+                    runCatching { RandomAccessFile(partFile, "rw").use { it.setLength(savedCommittedBytes) } }
+                    logger.log("DL", "Truncated uncommitted trailing bytes on resume ($trackPrefix): $cleanKey")
+                }
+                (savedLastIdx + 1) to savedCommittedBytes
+            } else {
+                // Legacy partial file without committedBytes or changed manifest -> back up safely & restart cleanly
+                if (partFile.exists() && partFile.length() > 0L) {
+                    val backup = File(dir, "$trackPrefix.ts.part.legacy.bak")
+                    if (backup.exists()) backup.delete()
+                    runCatching { partFile.renameTo(backup) }
+                    logger.log("DL", "Backed up incompatible legacy partial file ($trackPrefix) & restarting cleanly: $cleanKey")
+                }
+                0 to 0L
             }
-            startIdx = savedLastIdx + 1
-            initialBytes = savedCommittedBytes
-        } else {
-            // Legacy partial file without committedBytes or changed manifest -> back up safely & restart cleanly
-            if (partFile.exists() && partFile.length() > 0L) {
-                val backup = File(dir, "$trackPrefix.ts.part.legacy.bak")
-                if (backup.exists()) backup.delete()
-                runCatching { partFile.renameTo(backup) }
-                logger.log("DL", "Backed up incompatible legacy partial file ($trackPrefix) & restarting cleanly: $cleanKey")
-            }
-            startIdx = 0
-            initialBytes = 0L
         }
 
         // Bind tmpDir to current manifest fingerprint so stale .prep/.tmp/.fail files from prior playlists never contaminate retries
@@ -1254,7 +1258,7 @@ class OfflineDownloadEngine(
             usesLocalExtProxy = usesLocalExtProxy
         )
         val workerCount = minOf(desiredWorkers, (totalSegs - startIdx).coerceAtLeast(1))
-        val maxAheadChunks = maxOf(workerCount * 3, MIN_AHEAD_CHUNKS)
+        val maxAheadChunks = maxOf(workerCount * 5, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
             scope.async {
@@ -1299,7 +1303,7 @@ class OfflineDownloadEngine(
                             recordNetworkBytes(delta)
                         }
                     )
-                    val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 3)
+                    val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 5)
                     if (res !is MediaHttpClient.FetchResult.Success) {
                         val discarded = attemptBytes.getAndSet(0L)
                         if (discarded > 0L) {
@@ -1331,6 +1335,11 @@ class OfflineDownloadEngine(
                                 continue
                             }
                             val segPrepBytes = prepFile.length()
+                            val attemptOvershoot = attemptBytes.getAndSet(0L) - segPrepBytes
+                            if (attemptOvershoot > 0L) {
+                                trackLiveBytes.updateAndGet { cur -> (cur - attemptOvershoot).coerceAtLeast(initialBytes) }
+                                tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
+                            }
                             trackTrackerStore.mutateIfCurrent(cleanKey, originatingGen) { t ->
                                 t.finishedSegments[trackPrefix] = (t.finishedSegments[trackPrefix] ?: startIdx) + 1
                                 t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
@@ -1482,7 +1491,7 @@ class OfflineDownloadEngine(
                                 }
                                 emitCommittedProgress(cleanKey, tracker, currentOffset, force = false, originatingGen = originatingGen)
 
-                                if (idx % 12 == 0 || idx == totalSegs) {
+                                if (idx % 5 == 0 || idx == totalSegs) {
                                     out.flush()
                                     persistContiguousCheckpoint(
                                         cleanKey, trackPrefix, idx - 1, currentOffset, manifest.fingerprint, totalSegs, manifest.isAudioTrack, isComplete = false, originatingGen = originatingGen
@@ -1657,7 +1666,7 @@ class OfflineDownloadEngine(
                                     callTimeoutMs = 90_000L,
                                     onBytesRead = { delta -> recordFmp4NetworkBytes(delta) }
                                 )
-                                val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 3)
+                                val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpInit, MAX_SEGMENT_BYTES, maxRetries = 5)
                                 if (fetchRes !is MediaHttpClient.FetchResult.Success) {
                                     runCatching { tmpInit.delete() }
                                     segmentFailures[idx] = "Failed to fetch fMP4 init map: $fetchRes"
@@ -1704,7 +1713,7 @@ class OfflineDownloadEngine(
                             callTimeoutMs = 90_000L,
                             onBytesRead = { delta -> recordFmp4NetworkBytes(delta) }
                         )
-                        val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 3)
+                        val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 5)
                         if (fetchRes !is MediaHttpClient.FetchResult.Success) {
                             runCatching { tmpFrag.delete() }
                             segmentFailures[idx] = "fMP4 fragment #$idx fetch failed: $fetchRes"
@@ -1839,6 +1848,42 @@ class OfflineDownloadEngine(
                 }
             }
             else -> e
+        }
+
+        // Fast in-memory path for normal HLS segments (<= 8 MB) — eliminates .dec and .align flash writes!
+        if (effectiveEnc is TrackEncryptionState.ConfirmedAes128 && srcFile.length() <= 8L * 1024L * 1024L) {
+            val keyBytes = resolveExactKey16(cleanKey, dir, keySuffix, effectiveEnc.keyUri, headers)
+                .getOrElse { return SegmentWriteResult.Failed("Required AES-128 key unavailable: ${it.message}") }
+            val ivBytes = if (effectiveEnc.explicitIvHex.isNotBlank()) {
+                Aes128StreamDecryptor.parseExplicitIvHex(effectiveEnc.explicitIvHex)
+                    .getOrElse { return SegmentWriteResult.Failed("Malformed explicit IV: ${it.message}") }
+            } else {
+                Aes128StreamDecryptor.buildSequenceIv(seg.mediaSequence)
+            }
+            val plainBytes = Aes128StreamDecryptor.decryptFileToBytes(srcFile, keyBytes, ivBytes)
+                .getOrElse { return SegmentWriteResult.Failed(it.message ?: "AES-128 decryption failed") }
+            val memCheck = MpegTsValidator.validateBytes(plainBytes, plainBytes.size)
+            if (memCheck !is MpegTsValidator.ValidationResult.Valid) {
+                return SegmentWriteResult.Failed((memCheck as MpegTsValidator.ValidationResult.Invalid).reason)
+            }
+            val startOff = memCheck.syncOffset
+            val outLen = plainBytes.size - startOff
+            if (outLen <= 0) return SegmentWriteResult.Failed("0 bytes after TS validation")
+            val stagingFile = File(tmpDir, "${destPrepFile.name}.staging")
+            runCatching {
+                FileOutputStream(stagingFile).use { fos ->
+                    fos.write(plainBytes, startOff, outLen)
+                }
+                if (destPrepFile.exists()) destPrepFile.delete()
+                if (!stagingFile.renameTo(destPrepFile)) {
+                    throw java.io.IOException("Atomic rename to .prep failed")
+                }
+            }.onFailure {
+                runCatching { stagingFile.delete() }
+                runCatching { destPrepFile.delete() }
+                return SegmentWriteResult.Failed("Failed to stage segment: ${it.message}")
+            }
+            return SegmentWriteResult.Written(outLen.toLong())
         }
 
         val readyToValidate = decryptIfNeeded(cleanKey, dir, tmpDir, keySuffix, effectiveEnc, seg.mediaSequence, srcFile, headers)
@@ -2078,7 +2123,7 @@ class OfflineDownloadEngine(
                 val tFinBytes = maxOf(tracker.committedBytes[t] ?: 0L, tracker.finishedBytes[t] ?: 0L)
                 val tFinDur = maxOf(tracker.committedDurationSec[t] ?: 0.0, tracker.finishedDurationSec[t] ?: 0.0)
                 val tTotDur = tracker.totalDurationSec[t] ?: 0.0
-                if (tFinSegs >= 3 && tFinDur > 1.0 && tTotDur > 0.0 && tFinBytes > 0L) {
+                if (tFinSegs >= 2 && tFinDur > 1.0 && tTotDur > 0.0 && tFinBytes > 0L) {
                     projectedSum += ((tFinBytes.toDouble() / tFinDur) * tTotDur).toLong()
                     hasProjectedTrack = true
                 } else {
@@ -2092,10 +2137,16 @@ class OfflineDownloadEngine(
             }
         }
 
-        // Hard invariant: NEVER report 100% while any expected track is incomplete or unregistered!
+        // Hard invariant: NEVER report 100% while any expected track is incomplete or unregistered,
+        // and NEVER let the progress bar jump backwards when a second track registers mid-download!
         val ceiling = (videoStageCeilingProvider?.invoke(episodeKey) ?: 0.92f).coerceIn(0.70f, 0.96f)
         val rawClamped = if (allExpectedComplete) rawRatio else rawRatio.coerceAtMost(0.99f)
-        val clampedRatio = (rawClamped * ceiling).coerceIn(0f, ceiling)
+        val candidateRatio = (rawClamped * ceiling).coerceIn(0f, ceiling)
+        val clampedRatio = synchronized(tracker) {
+            val nextProg = maxOf(tracker.maxEmittedProgress, candidateRatio).coerceIn(0f, ceiling)
+            tracker.maxEmittedProgress = nextProg
+            nextProg
+        }
         val liveSpeed = tracker.speedMeter.currentSpeedBps()
         val computedEtaSecs = if (estTotalBytes > aggBytes && liveSpeed > 4_096L) {
             (estTotalBytes - aggBytes) / liveSpeed
@@ -2533,7 +2584,7 @@ class OfflineDownloadEngine(
         val progMap = _progressMap.value
         return episodesByKey.values.map { meta ->
             val running = isAnyTrackRunning(meta.episodeKey)
-            if (refreshDiskStats) {
+            if (refreshDiskStats && (running || meta.totalBytes <= 65_536L || meta.audioTrackCount <= 0)) {
                 val dir = existingEpisodeDirFor(meta.episodeKey)
                 val bytes = computeEpisodeDirBytes(dir)
                 val tracks = countDownloadedAudioTracks(dir)
@@ -2600,6 +2651,17 @@ class OfflineDownloadEngine(
         activeTrackJobs.values.forEach { it.job.cancel() }
         activeTrackJobs.clear()
         scope.coroutineContext[Job]?.cancel()
+    }
+
+    private fun computeMediaBytesOnly(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var sum = 0L
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && (f.name.endsWith(".mkv") || f.name.endsWith(".ts") || f.name.endsWith(".mp4") || f.name.endsWith(".part"))) {
+                sum += f.length()
+            }
+        }
+        return sum
     }
 
     private fun computeEpisodeDirBytes(dir: File): Long {
@@ -2691,7 +2753,7 @@ class OfflineDownloadEngine(
 
     companion object {
         private const val WORKER_POOL_SIZE = 36
-        private const val MIN_AHEAD_CHUNKS = 32
+        private const val MIN_AHEAD_CHUNKS = 48
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
     }
 

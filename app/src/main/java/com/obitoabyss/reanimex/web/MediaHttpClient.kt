@@ -20,6 +20,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.URI
@@ -297,8 +298,6 @@ object MediaHttpClient {
         maxRetries: Int = 2
     ): Result<ByteArray> = fetchExactKey16Detailed(url, headers, allowLocalTest, maxRetries).toResult()
 
-    private class HttpStatusException(val code: Int, val retryable: Boolean) : IllegalStateException("HTTP $code")
-
     suspend fun fetchText(
         url: String,
         headers: Map<String, String> = emptyMap(),
@@ -306,18 +305,20 @@ object MediaHttpClient {
         allowLocalTest: Boolean = false,
         maxRetries: Int = 3
     ): Result<String> {
-        val totalAttempts = maxRetries.coerceAtLeast(0) + 1
+        val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest)
+            .getOrElse { return Result.failure(it) }
+        val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
         var lastError: Throwable? = null
-        for (attempt in 0 until totalAttempts) {
+        val attempts = maxRetries.coerceAtLeast(1)
+        for (attempt in 1..attempts) {
             currentCoroutineContext().ensureActive()
-            val attemptResult = runCatching {
-                val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
-                val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
+            var httpStatusCode: Int? = null
+            val attemptRes = runCatching {
                 openFollowingRedirects(req, initialUri) { resp, _ ->
                     val code = resp.code
                     if (code !in 200..299) {
-                        val isRetryableStatus = code == 429 || code == 502 || code == 503 || code == 504
-                        throw HttpStatusException(code, isRetryableStatus)
+                        httpStatusCode = code
+                        throw IllegalStateException("HTTP $code")
                     }
                     val body = resp.body ?: return@openFollowingRedirects ""
                     val out = ByteArrayOutputStream()
@@ -335,21 +336,19 @@ object MediaHttpClient {
                     out.toString(Charsets.UTF_8.name())
                 }
             }
-            if (attemptResult.isSuccess) return attemptResult
-            val err = attemptResult.exceptionOrNull()!!
+            if (attemptRes.isSuccess) return attemptRes
+            val err = attemptRes.exceptionOrNull()
             if (err is CancellationException) throw err
-            val retryable = when (err) {
-                is HttpStatusException -> err.retryable
-                is java.io.IOException -> true
-                else -> false
+            lastError = err
+            val retryableHttp = httpStatusCode != null && (httpStatusCode == 429 || httpStatusCode in 500..599)
+            val retryableIo = httpStatusCode == null && (err is IOException)
+            if (attempt < attempts && (retryableHttp || retryableIo)) {
+                delay(backoffDelayMs(attempt))
+                continue
             }
-            lastError = if (err is HttpStatusException) IllegalStateException("HTTP ${err.code}") else err
-            if (!retryable || attempt == totalAttempts - 1) {
-                return Result.failure(lastError)
-            }
-            delay(backoffDelayMs(attempt))
+            return Result.failure(err ?: IllegalStateException("Text fetch failed"))
         }
-        return Result.failure(lastError ?: IllegalStateException("fetchText failed"))
+        return Result.failure(lastError ?: IllegalStateException("Text fetch failed"))
     }
 
     private suspend fun fetchToFileOnce(

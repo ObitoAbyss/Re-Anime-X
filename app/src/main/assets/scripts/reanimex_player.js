@@ -799,6 +799,7 @@
           episodeKey: epKey,
           startIndex: Number(d.startIndex || 0),
           forceFull: Boolean(d.forceFull),
+          userExplicitBuffer: Boolean(d.userExplicitBuffer),
           isAudioTrack: Boolean(d.isAudioTrack),
           keyUrl: String(d.keyUrl || ''),
           keyIvHex: String(d.keyIvHex || ''),
@@ -1340,7 +1341,7 @@
           }
           const act = btn.getAttribute('data-act');
           close();
-          if (act === 'confirm' && typeof onConfirm === 'function') onConfirm(chosenLang, { downloadAllAudio: chosenAllAudio, defaultAudioLang: chosenLang });
+          if (act === 'confirm' && typeof onConfirm === 'function') onConfirm(chosenLang, { downloadAllAudio: chosenAllAudio, defaultAudioLang: chosenLang, quality: chosenQual });
         }, true);
         document.body.appendChild(backdrop);
         if (typeof window.__rxSyncOverlayState === 'function') window.__rxSyncOverlayState();
@@ -1836,7 +1837,8 @@
                 server: srv,
                 watchUrl: u.href,
                 posterUrl: extractPosterUrl(),
-                ...(ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {})
+                ...(ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {}),
+                ...(opts && opts.quality ? { quality: opts.quality } : {})
               };
               captureOfflineMetadata(bgMeta.slug, bgMeta.ep, bgMeta.episodeKey);
               sendOriginScopedBridge('queueBackgroundEpisodeDownload', bgMeta);
@@ -2401,7 +2403,7 @@
             stopStepHold(); backdrop.remove();
             if (items.length) {
               captureOfflineMetadata(slug, String(fromVal), items[0].episodeKey);
-              sendOriginScopedBridge('queueBatchEpisodeDownload', { items, downloadAllAudio: batchAllAudio, defaultAudioLang: lang });
+              sendOriginScopedBridge('queueBatchEpisodeDownload', { items, downloadAllAudio: batchAllAudio, defaultAudioLang: lang, quality: batchQual });
               showWatchToast(`Queued ${items.length} episodes (Ep ${fromVal}–${toVal})`, true);
             }
           }
@@ -3554,6 +3556,24 @@
         // Clean Lucide-style MonitorPlay icon matching watch-bar neighbor proportions (17px, 1.75 stroke)
         const offlineReadySvg = '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><polygon points="10 7.5 15 10 10 12.5 10 7.5"></polygon><path d="M8 21h8"></path><path d="M12 17v4"></path></svg>';
 
+        const stopWatchBuffer = (silent) => {
+          window.__rxBufferFullActive = false;
+          window.__rxBufferFullEpKey = '';
+          sendOriginScopedBridge('cancelBuffer', { episodeKey: getWatchEpisodeKey() });
+          try {
+            Array.from(document.querySelectorAll('iframe')).forEach((f) => {
+              try { f.contentWindow.postMessage({ type: 'REANIMEX_CANCEL_BUFFER' }, '*'); } catch (_) {}
+            });
+          } catch (_) {}
+          const bufBtn = document.querySelector('.tb-slot[data-tb-id="reanimex-buffer"] button');
+          if (bufBtn) {
+            bufBtn.classList.remove('text-primary');
+            const lbl = bufBtn.querySelector('span:last-child');
+            if (lbl) lbl.textContent = 'Buffer';
+          }
+          if (!silent) showWatchToast('Stopped video buffering', false);
+        };
+
         ensureSlot(
           'reanimex-loadfull',
           isDownloaded ? 'Toggle Offline (0 Data + XP) / Online' : 'Download Episode for Offline',
@@ -3577,124 +3597,86 @@
               }
               return;
             }
-            // Open compact frosted mini popup (body-mounted so never clipped): Download Episode vs Buffer Full Video
-            const oldPop = document.getElementById('reanimex-dl-mini-popup');
-            if (oldPop) { oldPop.remove(); if (typeof window.__rxSyncOverlayState === 'function') window.__rxSyncOverlayState(); return; }
-            const rect = btn.getBoundingClientRect();
-            const isBufferingNow = Boolean(window.__rxBufferFullEpKey === curEp && window.__rxBufferFullActive);
-            const pop = document.createElement('div');
-            pop.id = 'reanimex-dl-mini-popup';
-            const blurOn = Boolean(window.__REANIMEX_BLUR_UI__);
-            const topPos = Math.max(12, Math.min(window.innerHeight - 130, rect.top - 106));
-            const leftPos = Math.max(12, Math.min(window.innerWidth - 224, rect.left - 70));
-            pop.style.cssText =
-              `position:fixed;top:${topPos}px;left:${leftPos}px;z-index:2147483645;width:214px;` +
-              `border-radius:12px;padding:6px;display:flex;flex-direction:column;gap:4px;` +
-              `font-family:"Inter Variable",Inter,system-ui,sans-serif;color:#fff;` +
-              `border:1px solid rgba(255,255,255,0.14);box-shadow:0 14px 36px rgba(0,0,0,0.72);` +
-              (blurOn
-                ? 'background:rgba(16,18,22,0.72);-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%);'
-                : 'background:rgba(12,13,16,0.96);');
-            const rowCss =
-              'width:100%;display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:8px;' +
-              'background:transparent;border:none;color:#f4f4f5;font-size:12.5px;font-weight:600;cursor:pointer;text-align:left;';
-            pop.innerHTML =
-              `<button type="button" data-mini="download" style="${rowCss}">` +
-              `  <span style="color:#84cc16;display:inline-flex;">${WATCH_SVGS.loadFull}</span>` +
-              `  <span>Download Episode</span>` +
-              `</button>` +
-              `<div style="height:1px;background:rgba(255,255,255,0.08);margin:0 6px;"></div>` +
-              `<button type="button" data-mini="buffer" style="${rowCss}">` +
-              `  <span style="color:${isBufferingNow ? '#f87171' : '#38bdf8'};font-size:13px;">${isBufferingNow ? '✕' : '⚡'}</span>` +
-              `  <span>${isBufferingNow ? 'Cancel Full Buffer' : 'Buffer Full Video'}</span>` +
-              `</button>`;
-            const dismissPop = () => {
-              try { pop.remove(); } catch (_) {}
-              document.removeEventListener('pointerdown', onOutside, true);
-              if (typeof window.__rxSyncOverlayState === 'function') window.__rxSyncOverlayState();
-            };
-            const onOutside = (e) => {
-              if (!pop.contains(e.target) && !btn.contains(e.target)) dismissPop();
-            };
-            pop.addEventListener('click', (e) => {
-              e.stopPropagation();
-              const target = e.target instanceof Element ? e.target.closest('button[data-mini]') : null;
-              if (!target) return;
-              const act = target.getAttribute('data-mini');
-              dismissPop();
-              if (act === 'download') {
-                window.__rxBufferFullActive = false;
-                window.__rxBufferFullEpKey = '';
-                showDownloadConfirmModal(meta ? meta.ep : '1', meta ? meta.title : '', (chosenLang, opts) => {
-                  const curLang = (meta && meta.lang ? meta.lang : 'sub').toLowerCase();
-                  const langUse = (chosenLang || curLang || 'sub').toLowerCase();
-                  const ovAll = opts && typeof opts.downloadAllAudio === 'boolean' ? opts.downloadAllAudio : undefined;
-                  const ovDef = (opts && opts.defaultAudioLang) || langUse;
-                  fullEpQueuedFor = curEp;
-                  cachedPinEp = curEp;
-                  cachedPinState = true;
-                  btn.classList.add('text-primary');
-                  if (langUse === curLang) {
-                    if (meta) sendOriginScopedBridge('registerEpisodeDownload', Object.assign({}, meta, ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {}));
-                    captureOfflineMetadata(meta ? meta.slug : '', meta ? meta.ep : '1', curEp);
-                    triggerCurrentEpisodeFullDownload(curEp, meta ? `Downloading Ep ${meta.ep} (${langUse.toUpperCase()})` : 'Downloading episode');
-                  } else {
-                    const u = new URL(location.href);
-                    u.searchParams.set('lang', langUse);
-                    const srv = (meta && meta.server) || 'HD-1';
-                    const bgMeta = {
-                      episodeKey: `${meta ? meta.slug : ''}:${meta ? meta.ep : '1'}:${langUse}:${srv}`,
-                      slug: meta ? meta.slug : '',
-                      title: meta ? meta.title : cleanAnimeTitle(document.title, ''),
-                      ep: String(meta ? meta.ep : '1'),
-                      lang: langUse,
-                      server: srv,
-                      watchUrl: u.href,
-                      posterUrl: extractPosterUrl(),
-                      ...(ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {})
-                    };
-                    captureOfflineMetadata(bgMeta.slug, bgMeta.ep, bgMeta.episodeKey);
-                    sendOriginScopedBridge('queueBackgroundEpisodeDownload', bgMeta);
-                    showWatchToast(`Downloading Ep ${bgMeta.ep} (${langUse.toUpperCase()}) in background`, true);
-                  }
-                }, meta ? meta.lang : 'sub');
-              } else if (act === 'buffer') {
-                if (isBufferingNow) {
-                  window.__rxBufferFullActive = false;
-                  window.__rxBufferFullEpKey = '';
-                  btn.classList.remove('text-primary');
-                  showWatchToast('Cancelled full-video buffer', false);
-                } else {
-                  window.__rxBufferFullActive = true;
-                  window.__rxBufferFullEpKey = curEp;
-                  btn.classList.add('text-primary');
-                  sendOriginScopedBridge('setEpisodePinned', { episodeKey: curEp, pinned: false });
-                  const iframes = Array.from(document.querySelectorAll('iframe'));
-                  const activePlayer = iframes.find((f) => {
-                    try { const r = f.getBoundingClientRect(); return r.width >= 200 && r.height >= 120; } catch (_) { return false; }
-                  });
-                  const targets = activePlayer ? [activePlayer] : iframes;
-                  if (targets.length) {
-                    const reqId = 'buf_' + Date.now();
-                    targets.forEach((f) => {
-                      try {
-                        f.contentWindow.postMessage({ type: 'REANIMEX_LOAD_FULL_EP', requestId: reqId, episodeKey: curEp, bufferOnly: true }, '*');
-                      } catch (_) {}
-                    });
-                    showWatchToast('Buffering full video for smooth playback…', true);
-                  } else {
-                    window.__rxBufferFullActive = false;
-                    btn.classList.remove('text-primary');
-                    showWatchToast('Player not ready yet — wait a moment', false);
-                  }
-                }
+            stopWatchBuffer(true);
+            showDownloadConfirmModal(meta ? meta.ep : '1', meta ? meta.title : '', (chosenLang, opts) => {
+              const curLang = (meta && meta.lang ? meta.lang : 'sub').toLowerCase();
+              const langUse = (chosenLang || curLang || 'sub').toLowerCase();
+              const ovAll = opts && typeof opts.downloadAllAudio === 'boolean' ? opts.downloadAllAudio : undefined;
+              const ovDef = (opts && opts.defaultAudioLang) || langUse;
+              fullEpQueuedFor = curEp;
+              cachedPinEp = curEp;
+              cachedPinState = true;
+              btn.classList.add('text-primary');
+              if (langUse === curLang) {
+                if (meta) sendOriginScopedBridge('registerEpisodeDownload', Object.assign({}, meta, ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {}));
+                captureOfflineMetadata(meta ? meta.slug : '', meta ? meta.ep : '1', curEp);
+                triggerCurrentEpisodeFullDownload(curEp, meta ? `Downloading Ep ${meta.ep} (${langUse.toUpperCase()})` : 'Downloading episode');
+              } else {
+                const u = new URL(location.href);
+                u.searchParams.set('lang', langUse);
+                const srv = (meta && meta.server) || 'HD-1';
+                const bgMeta = {
+                  episodeKey: `${meta ? meta.slug : ''}:${meta ? meta.ep : '1'}:${langUse}:${srv}`,
+                  slug: meta ? meta.slug : '',
+                  title: meta ? meta.title : cleanAnimeTitle(document.title, ''),
+                  ep: String(meta ? meta.ep : '1'),
+                  lang: langUse,
+                  server: srv,
+                  watchUrl: u.href,
+                  posterUrl: extractPosterUrl(),
+                  ...(ovAll !== undefined ? { downloadAllAudio: ovAll, defaultAudioLang: ovDef } : {}),
+                  ...(opts && opts.quality ? { quality: opts.quality } : {})
+                };
+                captureOfflineMetadata(bgMeta.slug, bgMeta.ep, bgMeta.episodeKey);
+                sendOriginScopedBridge('queueBackgroundEpisodeDownload', bgMeta);
+                showWatchToast(`Downloading Ep ${bgMeta.ep} (${langUse.toUpperCase()}) in background`, true);
               }
-            });
-            document.body.appendChild(pop);
-            if (typeof window.__rxSyncOverlayState === 'function') window.__rxSyncOverlayState();
-            setTimeout(() => document.addEventListener('pointerdown', onOutside, true), 40);
+            }, meta ? meta.lang : 'sub');
           },
           () => isDownloaded ? Boolean(window.__reanimexInlineActive) : (fullEpQueuedFor === getWatchEpisodeKey())
+        );
+
+        const bufferZapSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>';
+        const isBufferActiveForCur = () => Boolean(window.__rxBufferFullEpKey === getWatchEpisodeKey() && window.__rxBufferFullActive);
+        ensureSlot(
+          'reanimex-buffer',
+          'Buffer Video Ahead for Smooth Playback',
+          isBufferActiveForCur() ? 'Buffering' : 'Buffer',
+          bufferZapSvg,
+          (btn) => {
+            const curEp = getWatchEpisodeKey();
+            if (window.__reanimexInlineActive) {
+              showWatchToast('Already playing offline (0 data)', false);
+              return;
+            }
+            if (isBufferActiveForCur()) {
+              stopWatchBuffer(false);
+              return;
+            }
+            window.__rxBufferFullActive = true;
+            window.__rxBufferFullEpKey = curEp;
+            btn.classList.add('text-primary');
+            const lbl = btn.querySelector('span:last-child');
+            if (lbl) lbl.textContent = 'Buffering';
+            const iframes = Array.from(document.querySelectorAll('iframe'));
+            const activePlayer = iframes.find((f) => {
+              try { const r = f.getBoundingClientRect(); return r.width >= 200 && r.height >= 120; } catch (_) { return false; }
+            });
+            const targets = activePlayer ? [activePlayer] : iframes;
+            if (targets.length) {
+              const reqId = 'buf_' + Date.now();
+              targets.forEach((f) => {
+                try {
+                  f.contentWindow.postMessage({ type: 'REANIMEX_BUFFER_CURRENT_EP', requestId: reqId, episodeKey: curEp }, '*');
+                } catch (_) {}
+              });
+              showWatchToast('Buffering video ahead for smooth playback…', true);
+            } else {
+              stopWatchBuffer(true);
+              showWatchToast('Player not ready yet — wait a moment', false);
+            }
+          },
+          isBufferActiveForCur
         );
 
         // Show clean restore pills in edit mode whenever either custom button is hidden
@@ -3804,7 +3786,7 @@
       enableWorker: true
     };
 
-    const sendFragmentsToKotlin = (details, forceFull = false, episodeKeyOverride = '') => {
+    const sendFragmentsToKotlin = (details, forceFull = false, episodeKeyOverride = '', storeOnly = false) => {
       if (!details || !Array.isArray(details.fragments) || !details.fragments.length) return;
       const urls = [];
       const durs = [];
@@ -3922,6 +3904,7 @@
       } else {
         lastVideoTrack = trackSnap;
       }
+      if (storeOnly && !forceFull) return;
       try {
         if (window.top && window.top !== window.self) {
           window.top.postMessage({
@@ -4466,7 +4449,7 @@
             inst.on(ev.LEVEL_LOADED, (_e, data) => {
               if (destroyed) return;
               const det = data && data.details;
-              if (baseCfg.isBackgroundDownloadOnly && targetLevelIdx >= 0 && data && typeof data.level === 'number' && data.level !== targetLevelIdx) {
+              if (baseCfg.isBackgroundDownloadOnly && (!manifestParsedSeen || (targetLevelIdx >= 0 && data && typeof data.level === 'number' && data.level !== targetLevelIdx))) {
                 fallbackVideoDetails = det || fallbackVideoDetails;
                 if (!videoLevelSent && targetLevelFallbackTimer === null && fallbackVideoDetails) {
                   targetLevelFallbackTimer = setTrackedTimeout(() => {
@@ -4475,14 +4458,14 @@
                       videoLevelSent = true;
                       sendFragmentsToKotlin(fallbackVideoDetails, false);
                     }
-                  }, 3500);
+                  }, 8000);
                 }
                 return;
               }
               videoLevelSent = true;
               clearTrackedTimeout(targetLevelFallbackTimer);
               targetLevelFallbackTimer = null;
-              sendFragmentsToKotlin(det, false);
+              sendFragmentsToKotlin(det, false, '', !baseCfg.isBackgroundDownloadOnly);
             });
           }
           if (ev.AUDIO_TRACK_LOADED) {
@@ -4513,8 +4496,8 @@
 
               // Never block primary audio queuing behind the extra-audio ACK round-trip
               if (!isHarvestingExtraAudio) {
-                const wantFullPrimaryAudio = Boolean(baseCfg.isBackgroundDownloadOnly || baseCfg.preloadMode === 'full');
-                sendFragmentsToKotlin(details, wantFullPrimaryAudio);
+                const wantFullPrimaryAudio = Boolean(baseCfg.isBackgroundDownloadOnly);
+                sendFragmentsToKotlin(details, wantFullPrimaryAudio, '', !baseCfg.isBackgroundDownloadOnly);
               }
 
               emitCapturedAudioManifest(matchedRec, details, '').then((ack) => {
@@ -4598,7 +4581,7 @@
                 explicitAudioTracksArraySeen = true;
                 maybeFinalizeAndStartHarvest(liveTracks || inventorySnapshot);
               }
-              try {
+              if (baseCfg.isBackgroundDownloadOnly) try {
                 const wantQ = String((baseCfg && baseCfg.downloadQuality) || localStorage.getItem('reanimex_dl_quality') || 'auto').trim().toLowerCase();
                 const targetH = (wantQ && wantQ !== 'auto') ? parseInt(wantQ.replace(/p$/i, ''), 10) : NaN;
                 targetLevelIdx = -1;
@@ -4622,6 +4605,12 @@
                     inst.nextLevel = chosen.idx;
                     inst.autoLevelCapping = chosen.idx;
                   }
+                }
+                if (targetLevelIdx < 0 && !videoLevelSent && fallbackVideoDetails) {
+                  videoLevelSent = true;
+                  clearTrackedTimeout(targetLevelFallbackTimer);
+                  targetLevelFallbackTimer = null;
+                  sendFragmentsToKotlin(fallbackVideoDetails, false);
                 }
               } catch (_) {}
             });
@@ -4656,7 +4645,42 @@
     const d = ev && ev.data;
     if (!d || typeof d !== 'object') return;
     if (ev.source !== window.top || !isTrustedSiteOrigin(ev.origin)) return;
+    if (d.type === 'REANIMEX_CANCEL_BUFFER') {
+      window.__rxBufferActiveInFrame = false;
+      return;
+    }
+    if (d.type === 'REANIMEX_BUFFER_CURRENT_EP') {
+      window.__rxBufferActiveInFrame = true;
+      const epKeyStr = String(d.episodeKey || '');
+      const validVideo = lastVideoTrack && lastVideoTrack.hlsGen === activeHlsGen && Array.isArray(lastVideoTrack.urls) && lastVideoTrack.urls.length > 0 ? lastVideoTrack : null;
+      const validAudio = lastAudioTrack && lastAudioTrack.hlsGen === activeHlsGen && Array.isArray(lastAudioTrack.urls) && lastAudioTrack.urls.length > 0 ? lastAudioTrack : null;
+      const emitBufTrack = (trk) => {
+        if (!trk) return;
+        const idx = getCurrentSegIndex(trk.durations || []);
+        try {
+          window.top.postMessage({
+            type: 'REANIMEX_HLS_PREFETCH',
+            urls: trk.urls,
+            durations: trk.durations || [],
+            referer: window.location.href,
+            episodeKey: epKeyStr,
+            startIndex: idx,
+            forceFull: false,
+            userExplicitBuffer: true,
+            isAudioTrack: Boolean(trk.isAudioTrack),
+            keyUrl: String(trk.keyUrl || ''),
+            keyIvHex: String(trk.keyIvHex || ''),
+            mediaSequence: Number(trk.mediaSequence || 0),
+            hasDiscontinuity: Boolean(trk.hasDiscontinuity)
+          }, ev.origin);
+        } catch (_) {}
+      };
+      emitBufTrack(validVideo);
+      emitBufTrack(validAudio);
+      return;
+    }
     if (d.type === 'REANIMEX_LOAD_FULL_EP') {
+      window.__rxBufferActiveInFrame = false;
       const epKeyStr = String(d.episodeKey || '');
       const reqId = String(d.requestId || '');
       const validVideo = lastVideoTrack && lastVideoTrack.hlsGen === activeHlsGen && Array.isArray(lastVideoTrack.urls) && lastVideoTrack.urls.length > 0 ? lastVideoTrack : null;
@@ -6508,9 +6532,11 @@
       vidEl.__reanimexSeekBound = true;
       let seekDebounce = null;
       vidEl.addEventListener('seeked', () => {
+        if (!window.__rxBufferActiveInFrame) return;
         if (!lastVideoTrack && !lastAudioTrack) return;
         if (seekDebounce) clearTimeout(seekDebounce);
         seekDebounce = setTimeout(() => {
+          if (!window.__rxBufferActiveInFrame) return;
           try {
             const tracks = [lastVideoTrack, lastAudioTrack].filter(Boolean);
             for (const tr of tracks) {
@@ -6525,6 +6551,7 @@
                   episodeKey: '',
                   startIndex: idx,
                   forceFull: false,
+                  userExplicitBuffer: true,
                   isAudioTrack: !!tr.isAudioTrack,
                   keyUrl: tr.keyUrl || '',
                   keyIvHex: tr.keyIvHex || '',

@@ -726,23 +726,34 @@ class MainActivity : FragmentActivity() {
         if (next.downloadAllAudioOverride != null || !next.defaultAudioLangOverride.isNullOrBlank()) {
             hlsPrefetchEngine.setEpisodeAudioOverrides(next.episodeKey, next.downloadAllAudioOverride, next.defaultAudioLangOverride)
         }
-        val effectiveLang = when (activeSettings.downloadLangPref) {
-            SitePrefs.DL_LANG_SUB -> "sub"
-            SitePrefs.DL_LANG_DUB -> "dub"
-            else -> next.lang
+        // Honor each episode's own locked lang, quality, method, and subs snapshot from enqueue time
+        // so changing settings for Ep 2 never corrupts Ep 1 when paused or restarted.
+        val effectiveLang = next.lang.ifBlank {
+            when (activeSettings.downloadLangPref) {
+                SitePrefs.DL_LANG_SUB -> "sub"
+                SitePrefs.DL_LANG_DUB -> "dub"
+                else -> "sub"
+            }
         }
+        val effectiveQuality = next.qualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
+        val effectiveMethod = next.downloadMethodOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadMethod
+        val effectiveSubs = next.downloadSubsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode
+        hlsPrefetchEngine.downloadSubsMode = effectiveSubs
         downloadQueueManager.markStatus(next.episodeKey, DownloadStatus.DOWNLOADING)
-        if (activeSettings.downloadMethod == SitePrefs.DOWNLOAD_METHOD_EXTENSION && installedExtensionsState.value.isNotEmpty()) {
+        if (effectiveMethod == SitePrefs.DOWNLOAD_METHOD_EXTENSION && installedExtensionsState.value.isNotEmpty()) {
             startExtensionEpisodeDownload(
                 next.episodeKey, next.slug, next.title, next.ep,
                 effectiveLang, next.server, next.watchUrl, next.posterUrl,
-                seasonHint = next.seasonHint
+                seasonHint = next.seasonHint,
+                preferredQualityOverride = effectiveQuality,
+                subsModeOverride = effectiveSubs
             )
             return
         }
         startBackgroundEpisodeDownload(
             next.episodeKey, next.slug, next.title, next.ep,
-            effectiveLang, next.server, next.watchUrl, next.posterUrl
+            effectiveLang, next.server, next.watchUrl, next.posterUrl,
+            forcedQuality = effectiveQuality
         )
     }
 
@@ -757,7 +768,9 @@ class MainActivity : FragmentActivity() {
         posterUrl: String,
         existingLease: OwnershipLease? = null,
         skipDirectHosters: Boolean = false,
-        seasonHint: String? = null
+        seasonHint: String? = null,
+        preferredQualityOverride: String? = null,
+        subsModeOverride: String? = null
     ) {
         val cleanKey = episodeKey.trim()
         // Exclusive atomic claim BEFORE registering/pinning so competing pipelines cannot silently overwrite ownership
@@ -794,8 +807,8 @@ class MainActivity : FragmentActivity() {
                 epNumStr = ep,
                 lang = lang,
                 preferredServer = server,
-                preferredQuality = activeSettings.downloadQuality,
-                wantAllAudio = activeSettings.downloadAllAudio,
+                preferredQuality = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                wantAllAudio = hlsPrefetchEngine.effectiveDownloadAllAudio(cleanKey),
                 skipDirectHosters = skipDirectHosters,
                 seasonHint = seasonHint
             )
@@ -818,8 +831,8 @@ class MainActivity : FragmentActivity() {
                         resolved = resolved,
                         title = title,
                         ep = ep,
-                        preferredQuality = activeSettings.downloadQuality,
-                        subsMode = activeSettings.downloadSubsMode,
+                        preferredQuality = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                        subsMode = subsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode,
                         generation = lease.generation,
                         onHlsResolved = {
                             downloadOwnershipRegistry.transition(
@@ -896,7 +909,8 @@ class MainActivity : FragmentActivity() {
                 startBackgroundEpisodeDownload(
                     cleanKey, qItem.slug, qItem.title, qItem.ep,
                     effectiveLang, qItem.server, qItem.watchUrl, qItem.posterUrl,
-                    existingLease = nextLease
+                    existingLease = nextLease,
+                    forcedQuality = qItem.qualityOverride ?: activeSettings.downloadQuality
                 )
             }
             else -> {
@@ -938,7 +952,10 @@ class MainActivity : FragmentActivity() {
                 posterUrl = item.posterUrl,
                 seasonHint = item.seasonHint,
                 downloadAllAudioOverride = item.downloadAllAudioOverride,
-                defaultAudioLangOverride = item.defaultAudioLangOverride
+                defaultAudioLangOverride = item.defaultAudioLangOverride,
+                qualityOverride = item.qualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                downloadMethodOverride = activeSettings.downloadMethod,
+                downloadSubsModeOverride = activeSettings.downloadSubsMode
             )
         }
         downloadQueueManager.enqueueAll(queued)
@@ -955,7 +972,8 @@ class MainActivity : FragmentActivity() {
         server: String,
         watchUrl: String,
         posterUrl: String,
-        existingLease: OwnershipLease? = null
+        existingLease: OwnershipLease? = null,
+        forcedQuality: String? = null
     ) {
         // Validate container BEFORE acquiring ownership so we never leak an active lease on early return
         val container = webViewContainer
@@ -1005,9 +1023,11 @@ class MainActivity : FragmentActivity() {
             alpha = 0.01f
             visibility = View.VISIBLE
         }
+        val lockedQuality = forcedQuality?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
         val bgSettings = activeSettings.copy(
             hlsPrefetchEnabled = true,
-            hlsPreloadMode = SitePrefs.PRELOAD_FULL
+            hlsPreloadMode = SitePrefs.PRELOAD_FULL,
+            downloadQuality = lockedQuality
         )
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
             runCatching { WebViewCompat.setAudioMuted(bgWv, true) }
@@ -1030,7 +1050,8 @@ class MainActivity : FragmentActivity() {
             },
             isBackgroundDownloadOnly = true,
             forcedEpisodeKey = episodeKey,
-            forcedGeneration = myGen
+            forcedGeneration = myGen,
+            forcedQuality = lockedQuality
         )
         bgCtrl.configure(bgWv, bgSettings)
         container.addView(bgWv)

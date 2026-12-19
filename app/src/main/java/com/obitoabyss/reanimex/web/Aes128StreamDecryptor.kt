@@ -89,6 +89,31 @@ object Aes128StreamDecryptor {
     }
 
     /**
+     * In-memory AES-128-CBC decryption for normal HLS segments (<= 8 MB) so we avoid
+     * writing an extra intermediate `.dec` file to flash storage on every segment.
+     */
+    fun decryptFileToBytes(
+        src: File,
+        key: ByteArray,
+        iv: ByteArray
+    ): Result<ByteArray> {
+        return runCatching {
+            require(key.size == 16) { "AES-128 key must be exactly 16 bytes, got ${key.size}" }
+            require(iv.size == 16) { "AES-128 IV must be exactly 16 bytes, got ${iv.size}" }
+            require(src.exists() && src.length() > 0L) { "Encrypted segment is missing or empty" }
+            require(src.length() % 16L == 0L) {
+                "AES-128-CBC ciphertext length (${src.length()}) is not a multiple of 16 bytes"
+            }
+            val encrypted = src.readBytes()
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            val plain = cipher.doFinal(encrypted)
+            require(plain.isNotEmpty()) { "Decryption produced 0 plaintext bytes" }
+            plain
+        }
+    }
+
+    /**
      * Parses an explicit RFC 8216 hex IV (`0x...`, 1..32 hex digits, left-padded to 16 bytes).
      * Rejects malformed characters or lengths > 32 hex digits.
      */
