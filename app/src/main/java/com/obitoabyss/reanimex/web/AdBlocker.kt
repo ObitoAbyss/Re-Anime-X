@@ -10,6 +10,10 @@ import java.util.concurrent.Executors
 class AdBlocker(context: Context) {
     @Volatile
     private var blockedHosts: Set<String> = emptySet()
+    @Volatile
+    private var cachedRawActiveDomain: String = ""
+    @Volatile
+    private var cachedNormalizedActiveDomain: String = ""
 
     init {
         val appCtx = context.applicationContext
@@ -41,7 +45,14 @@ class AdBlocker(context: Context) {
         val hosts = blockedHosts
         if (hosts.isEmpty()) return false
         val host = uri.host?.lowercase() ?: return false
-        val normalizedActive = SitePrefs.extractHost(activeDomain)
+        val normalizedActive = if (activeDomain == cachedRawActiveDomain && cachedNormalizedActiveDomain.isNotEmpty()) {
+            cachedNormalizedActiveDomain
+        } else {
+            val extracted = SitePrefs.extractHost(activeDomain)
+            cachedRawActiveDomain = activeDomain
+            cachedNormalizedActiveDomain = extracted
+            extracted
+        }
 
         if (host == normalizedActive || host.endsWith(".$normalizedActive")) return false
         if (ALWAYS_ALLOWED_EXACT.contains(host)) return false

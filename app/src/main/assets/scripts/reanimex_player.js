@@ -2784,12 +2784,17 @@
 
     const runUiPatches = () => {
       uiPatchQueued = false;
+      const p = (location.pathname || '').toLowerCase();
       patchNavigationAndProfileMenu();
-      injectWatchlistDownloadsBar();
-      cacheWatchlistStatuses();
-      injectEpisodeDownloadControls();
-      injectBatchButton();
-      syncEpisodeDownloadedBadges();
+      if (p.includes('/watchlist')) {
+        injectWatchlistDownloadsBar();
+        cacheWatchlistStatuses();
+      }
+      if (p.includes('/watch/') || p.includes('/anime/')) {
+        injectEpisodeDownloadControls();
+        injectBatchButton();
+        syncEpisodeDownloadedBadges();
+      }
     };
     const isIgnoredPlayerMutation = (mutations) => {
       if (!Array.isArray(mutations) || !mutations.length) return false;

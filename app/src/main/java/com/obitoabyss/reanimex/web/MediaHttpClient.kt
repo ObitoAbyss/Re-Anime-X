@@ -55,8 +55,16 @@ object MediaHttpClient {
     private const val WRITE_TIMEOUT_MS = 15_000L
     private const val MAX_RETRY_AFTER_MS = 10_000L
 
+    private const val DNS_CACHE_TTL_MS = 60_000L
+
     internal fun createValidatedDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
         override fun lookup(hostname: String): List<InetAddress> {
+            val now = System.currentTimeMillis()
+            val hit = cache[hostname]
+            if (hit != null && (now - hit.first) < DNS_CACHE_TTL_MS) {
+                return hit.second
+            }
             val addrs = delegate.lookup(hostname)
             if (addrs.isEmpty()) throw UnknownHostException("Empty DNS result for $hostname")
             for (addr in addrs) {
@@ -64,6 +72,7 @@ object MediaHttpClient {
                     throw UnknownHostException("DNS resolved to restricted IP for $hostname")
                 }
             }
+            cache[hostname] = now to addrs
             return addrs
         }
     }
@@ -87,6 +96,31 @@ object MediaHttpClient {
 
     private val strictDnsClient: OkHttpClient by lazy {
         sharedClient.newBuilder()
+            .dns(createValidatedDns(Dns.SYSTEM))
+            .build()
+    }
+
+    // Multi-lane HTTP/1.1 pool for binary HLS segments: prevents a single dropped cellular packet
+    // from triggering HTTP/2 TCP head-of-line blocking across all parallel workers.
+    private val binaryMediaClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            })
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val strictBinaryMediaClient: OkHttpClient by lazy {
+        binaryMediaClient.newBuilder()
             .dns(createValidatedDns(Dns.SYSTEM))
             .build()
     }
@@ -535,10 +569,12 @@ object MediaHttpClient {
             }
             activeHeaders.forEach { (k, v) -> rb.header(k, v) }
 
-            val baseClient = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
-                sharedClient
-            } else {
-                strictDnsClient
+            val isLocalOrExt = req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)
+            val baseClient = when {
+                req.isBinaryMedia && isLocalOrExt -> binaryMediaClient
+                req.isBinaryMedia -> strictBinaryMediaClient
+                isLocalOrExt -> sharedClient
+                else -> strictDnsClient
             }
             val client = if (req.callTimeoutMs > 0L) {
                 baseClient.newBuilder()

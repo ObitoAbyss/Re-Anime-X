@@ -141,6 +141,10 @@ class HlsPrefetchEngine(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val prefetchDispatcher = Dispatchers.IO.limitedParallelism(PARALLEL_WORKERS)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val videoBufferDispatcher = Dispatchers.IO.limitedParallelism(12)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val audioBufferDispatcher = Dispatchers.IO.limitedParallelism(6)
     private val scope = CoroutineScope(SupervisorJob() + prefetchDispatcher)
 
     private val inFlight = ConcurrentHashMap<String, Deferred<File?>>()
@@ -3315,7 +3319,8 @@ class HlsPrefetchEngine(
             if (effectiveEpKey.isNotBlank()) cacheSubtitleUrlForEpisode(effectiveEpKey, url, ref)
             return null
         }
-        if (isNonHlsStaticPath(path)) return null
+        val reqHost = request.url?.host?.lowercase() ?: ""
+        if (isNonHlsStaticPath(path) || isKnownSiteOrImageHost(reqHost)) return null
         if (metaByKey.isEmpty() && inFlight.isEmpty()) return null
 
         // 1. Exact URL key hit (check in-memory index BEFORE touching disk!)
@@ -3697,16 +3702,33 @@ class HlsPrefetchEngine(
         val safeHeaders = headers?.toMap() ?: emptyMap()
         val epPinned = episodeKey.isNotBlank() && pinnedEpisodes.contains(episodeKey)
 
+        val trackDisp = if (isAudioTrack) audioBufferDispatcher else videoBufferDispatcher
+        val batchTotal = urls.size.coerceAtLeast(1)
+        val batchDone = java.util.concurrent.atomic.AtomicInteger(0)
+        val emitBufferTick = {
+            if (!isAudioTrack && episodeKey.isNotBlank()) {
+                val done = batchDone.incrementAndGet()
+                val ratio = (done.toFloat() / batchTotal.toFloat()).coerceIn(0f, 1f)
+                val now = System.currentTimeMillis()
+                val prev = lastProgressEmitMs[episodeKey] ?: 0L
+                if (ratio >= 0.999f || now - prev >= 220L) {
+                    lastProgressEmitMs[episodeKey] = now
+                    onEpisodeProgressChanged?.invoke(episodeKey, ratio)
+                }
+            }
+        }
+
         urls.forEach { segUrl ->
             val key = cacheKey(segUrl)
             val target = File(cacheDir, key)
             if (target.exists() && target.length() > 0L) {
                 registerMeta(key, episodeKey, extractSegmentName(segUrl), target.length(), epPinned)
+                emitBufferTick()
                 return@forEach
             }
             if (inFlight.containsKey(key)) return@forEach
 
-            val deferred = scope.async {
+            val deferred = scope.async(trackDisp) {
                 val tmp = File(cacheDir, "$key.tmp")
                 try {
                     val written = downloadToFile(segUrl, safeHeaders, tmp, MAX_SEGMENT_BYTES)
@@ -3720,6 +3742,7 @@ class HlsPrefetchEngine(
                     }
                     registerMeta(key, episodeKey, extractSegmentName(segUrl), written, epPinned)
                     logger.hlsPrefetched.incrementAndGet()
+                    emitBufferTick()
                     target
                 } catch (_: Throwable) {
                     runCatching { tmp.delete() }
@@ -3750,7 +3773,7 @@ class HlsPrefetchEngine(
         if (episodeKey.isNotBlank() && segName.isNotBlank()) {
             keyByEpisodeSeg["$episodeKey|$segName"] = key
         }
-        scheduleIndexSave()
+        // Session-only buffer is wiped on app restart/close, so skip cache_index.json disk writes.
     }
 
     private fun scheduleIndexSave() {
@@ -3927,6 +3950,17 @@ class HlsPrefetchEngine(
         path.endsWith(".png") -> "image/png"
         path.endsWith(".webp") -> "image/webp"
         else -> "application/octet-stream"
+    }
+
+    private fun isKnownSiteOrImageHost(host: String): Boolean {
+        if (host.isEmpty()) return false
+        return host == "reanime.cz" || host.endsWith(".reanime.cz") ||
+            host == "reanime.to" || host.endsWith(".reanime.to") ||
+            host == "reanime.wtf" || host.endsWith(".reanime.wtf") ||
+            host == "s4.anilist.co" || host == "img.anili.st" ||
+            host == "image.tmdb.org" || host == "wsrv.nl" ||
+            host == "cdn.myanimelist.net" || host == "media.kitsu.io" ||
+            host.endsWith(".anilist.co") || host.endsWith(".tmdb.org")
     }
 
     private fun isNonHlsStaticPath(path: String): Boolean {
@@ -4208,7 +4242,7 @@ class HlsPrefetchEngine(
     }
 
     companion object {
-        private const val PARALLEL_WORKERS = 6
+        private const val PARALLEL_WORKERS = 16
         private const val INFLIGHT_AWAIT_MS = 250L
         private const val MAX_PLAYLIST_BYTES = 4L * 1024L * 1024L
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
