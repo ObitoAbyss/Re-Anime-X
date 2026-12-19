@@ -4903,7 +4903,7 @@
     try {
       const p = document.querySelector('.art-video-player');
       if (!p) return;
-      const loaded = p.querySelector('.art-progress-loaded');
+      const loaded = p.querySelector('.art-progress-loaded') || p.querySelector('.art-control-progress-inner .art-progress-loaded');
       const v = p.querySelector('video');
       if (v && !v.__rxBufBarBound) {
         v.__rxBufBarBound = true;
@@ -4916,6 +4916,16 @@
         v.addEventListener('loadstart', onReset, { passive: true });
       }
       if (!loaded) return;
+      if (!loaded.__rxStyleObserved && typeof MutationObserver === 'function') {
+        loaded.__rxStyleObserved = true;
+        try {
+          const obs = new MutationObserver(() => {
+            if (loaded.__rxApplyingBar) return;
+            try { window.__rxSyncGrayBufferedBar(); } catch (_) {}
+          });
+          obs.observe(loaded, { attributes: true, attributeFilter: ['style'] });
+        } catch (_) {}
+      }
       let browserPct = 0;
       if (v && Number.isFinite(v.duration) && v.duration > 0 && v.buffered && v.buffered.length > 0) {
         const ct = Number.isFinite(v.currentTime) ? v.currentTime : 0;
@@ -4934,7 +4944,18 @@
       }
       const diskPct = Math.max(0, Math.min(100, (Number(window.__rxDiskCacheRatio) || 0) * 100));
       const mergedPct = Math.max(browserPct, diskPct);
-      loaded.style.width = mergedPct.toFixed(1) + '%';
+      const targetWidth = mergedPct.toFixed(1) + '%';
+      loaded.__rxApplyingBar = true;
+      try {
+        loaded.style.setProperty('width', targetWidth, 'important');
+        loaded.style.setProperty('opacity', '1', 'important');
+        const bg = window.getComputedStyle ? window.getComputedStyle(loaded).backgroundColor : '';
+        if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
+          loaded.style.setProperty('background-color', 'rgba(255, 255, 255, 0.35)', 'important');
+        }
+      } finally {
+        loaded.__rxApplyingBar = false;
+      }
     } catch (_) {}
   };
 
@@ -6626,44 +6647,7 @@
       vidEl.addEventListener('pause', reportPipState, { passive: true });
       vidEl.addEventListener('volumechange', reportPipState, { passive: true });
       vidEl.__reanimexSeekBound = true;
-      let seekDebounce = null;
-      vidEl.addEventListener('seeked', () => {
-        if (!window.__rxBufferActiveInFrame) return;
-        if (!lastVideoTrack && !lastAudioTrack) return;
-        if (seekDebounce) clearTimeout(seekDebounce);
-        seekDebounce = setTimeout(() => {
-          if (!window.__rxBufferActiveInFrame) return;
-          try {
-            const tracks = [lastVideoTrack, lastAudioTrack].filter(Boolean);
-            for (const tr of tracks) {
-              if (!tr.urls || !tr.urls.length) continue;
-              const idx = getCurrentSegIndex(tr.durations || []);
-              if (window.top && window.top !== window.self) {
-                window.top.postMessage({
-                  type: 'REANIMEX_HLS_PREFETCH',
-                  urls: tr.urls,
-                  durations: tr.durations || [],
-                  referer: window.location.href,
-                  episodeKey: '',
-                  startIndex: idx,
-                  forceFull: false,
-                  userExplicitBuffer: true,
-                  isAudioTrack: !!tr.isAudioTrack,
-                  keyUrl: tr.keyUrl || '',
-                  keyIvHex: tr.keyIvHex || '',
-                  mediaSequence: tr.mediaSequence || 0,
-                  hasDiscontinuity: !!tr.hasDiscontinuity
-                }, '*');
-              } else {
-                window.ReAnimeXNative?.prefetchHlsUrlsEx?.(
-                  JSON.stringify(tr.urls), JSON.stringify(tr.durations || []),
-                  window.location.href, '', idx, false
-                );
-              }
-            }
-          } catch (_) {}
-        }, 400);
-      });
+      // Session Buffer already caches the full episode end-to-end; do not re-trigger ON_DEMAND_BUFFER on seek.
     }
 
 

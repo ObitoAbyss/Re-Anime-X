@@ -21,7 +21,10 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
@@ -294,9 +297,11 @@ class AniyomiExtensionManager(
 
     private fun stopAllHttpServers() {
         runningHttpServers.values.forEach { srv ->
+            runCatching { MediaUrlValidator.unregisterExtensionLoopbackPort(srv.listeningPort) }
             runCatching { srv.stop() }
         }
         runningHttpServers.clear()
+        MediaUrlValidator.clearExtensionLoopbackPorts()
     }
 
     private fun rewriteProxyUrlOrThrow(source: AnimeSource, rawUrl: String): String {
@@ -317,6 +322,7 @@ class AniyomiExtensionManager(
                     throw IllegalStateException("Extension HttpServer did not bind a valid loopback port for ${source.name}")
                 }
                 runningHttpServers[source.id] = created
+                MediaUrlValidator.registerExtensionLoopbackPort(created.listeningPort)
                 logger.log("EXT", "Started extension HttpServer for ${source.name} on 127.0.0.1:${created.listeningPort}")
                 created
             }
@@ -582,11 +588,19 @@ class AniyomiExtensionManager(
                     logger.log("EXT", "No Dub hoster available for Ep $epNumStr; falling back to Sub")
                 }
                 for (h in orderedHosters) {
+                    currentCoroutineContext().ensureActive()
                     val isDirectHoster = h.hosterName.contains("Download", ignoreCase = true)
                     if (isDirectHoster && skipDirectHosters) continue
                     val hv = try {
-                        h.videoList?.takeIf { it.isNotEmpty() } ?: source.getVideoList(h)
+                        val pre = h.videoList?.takeIf { it.isNotEmpty() }
+                        if (pre != null) pre
+                        else withTimeoutOrNull(15_000L) { source.getVideoList(h) } ?: run {
+                            lastStageError = "[Stage: getVideoList(${h.hosterName})] Timed out after 15s"
+                            logger.log("EXT", lastStageError!!, isError = true)
+                            emptyList()
+                        }
                     } catch (err: Throwable) {
+                        if (err is kotlinx.coroutines.CancellationException) throw err
                         lastStageError = "[Stage: getVideoList(${h.hosterName})] ${err::class.java.simpleName}: ${err.message}"
                         logger.log("EXT", lastStageError!!, isError = true)
                         emptyList()
@@ -629,13 +643,19 @@ class AniyomiExtensionManager(
                     } else {
                         hlsVideos.addAll(hv)
                         val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
-                        val hasRequestedLang = hlsVideos.any { v ->
+                        val matchingLangVideos = hlsVideos.filter { v ->
                             val q = v.videoTitle.lowercase()
                             if (wantDub) q.contains("dub") else !q.contains("dub")
                         }
-                        // Break immediately once a preferred-server matching-language HLS hoster succeeds.
-                        // Never stall probing 8-10 extra hosters just because audioTracks isn't populated before resolveVideo().
-                        if (hosterMatchesServer && hasRequestedLang) break
+                        val hasRequestedLang = matchingLangVideos.isNotEmpty()
+                        val hasDesiredQuality = requestedHeight == null || matchingLangVideos.any { v ->
+                            val vh = v.resolution?.takeIf { it > 0 }
+                                ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
+                                ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
+                            vh == null || vh == requestedHeight
+                        }
+                        // Break immediately once a preferred-server matching-language HLS hoster offers the requested quality (or a master playlist).
+                        if (hosterMatchesServer && hasRequestedLang && hasDesiredQuality) break
                     }
                 }
             }
@@ -688,10 +708,13 @@ class AniyomiExtensionManager(
                 add(pickedRaw)
                 serverOrderedPool.forEach { if (it !== pickedRaw) add(it) }
             }
+            logger.log("EXT", "HLS candidates (${serverOrderedPool.size}, want=$preferredQuality): ${serverOrderedPool.take(6).joinToString { it.videoTitle }}")
             var chosenVideo: Video? = null
             var lastResolveErr: Throwable? = null
             for (cand in orderedCandidates) {
-                val res = resolveSingleVideoStrict(source, cand)
+                currentCoroutineContext().ensureActive()
+                val res = withTimeoutOrNull(15_000L) { resolveSingleVideoStrict(source, cand) }
+                    ?: Result.failure(IllegalStateException("resolveVideo timed out after 15s"))
                 if (res.isSuccess) {
                     chosenVideo = res.getOrThrow()
                     break
@@ -750,9 +773,7 @@ class AniyomiExtensionManager(
             val isExplicitHlsEvidence = chosenUrl.contains(".m3u8", ignoreCase = true) ||
                 chosenUrl.contains("m3u8", ignoreCase = true) ||
                 chosenUrl.startsWith(HttpServer.PLACEHOLDER_URL) ||
-                ((chosenUrl.startsWith("http://127.0.0.1:", ignoreCase = true) ||
-                    chosenUrl.startsWith("http://localhost:", ignoreCase = true)) &&
-                    chosenUrl.contains("/_kp/", ignoreCase = true))
+                runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(chosenUrl)) }.getOrDefault(false)
             val inferredType = if (isExplicitHlsEvidence) ExtensionStreamType.HLS else ExtensionStreamType.UNKNOWN
             buildResolvedEpisode(source, chosenExt.name, chosenVideo, inferredType, altAudioUrl, altAudioLabel)
         }

@@ -820,10 +820,11 @@ class MainActivity : FragmentActivity() {
                 debugLogger.log("EXT", "Discarded resolved stream for $cleanKey (cancelled/paused during resolution)")
                 return@launch
             }
+            var activeLease = lease
             val enqueuedRes = resolvedRes.fold(
                 onSuccess = { resolved ->
                     // Re-check ownership right before enqueueing
-                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, lease.generation)) {
+                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, activeLease.generation)) {
                         return@launch
                     }
                     hlsPrefetchEngine.enqueueExtensionStream(
@@ -833,28 +834,37 @@ class MainActivity : FragmentActivity() {
                         ep = ep,
                         preferredQuality = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
                         subsMode = subsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode,
-                        generation = lease.generation,
+                        generation = activeLease.generation,
                         onHlsResolved = {
-                            downloadOwnershipRegistry.transition(
+                            val promoted = downloadOwnershipRegistry.transition(
                                 cleanKey,
-                                lease.generation,
+                                activeLease.generation,
                                 DownloadOwner.EXTENSION_DIRECT,
                                 DownloadOwner.EXTENSION_HLS
                             )
+                            if (promoted != null) {
+                                activeLease = promoted
+                                hlsPrefetchEngine.offlineEngine.setEpisodeGeneration(cleanKey, promoted.generation)
+                                promoted.generation
+                            } else {
+                                activeLease.generation
+                            }
                         }
                     )
                 },
                 onFailure = { Result.failure(it) }
             )
+            val finalLease = activeLease
             mainHandler.post {
-                if (!downloadOwnershipRegistry.isLeaseActive(cleanKey, lease.generation)) return@post
+                if (!downloadOwnershipRegistry.isLeaseActive(cleanKey, finalLease.generation)) return@post
                 if (downloadQueueManager.getItem(cleanKey)?.status != DownloadStatus.DOWNLOADING) return@post
                 if (enqueuedRes.isSuccess) {
                     pushDownloadsJsonAsync(force = true)
                     mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 350L)
                 } else {
                     val reason = enqueuedRes.exceptionOrNull()?.message ?: "Extension resolution failed"
-                    handleExtensionStageFailure(cleanKey, lease, reason)
+                    debugLogger.log("EXT", "Extension enqueue/resolve failed for $cleanKey (${finalLease.owner}): $reason", isError = true)
+                    handleExtensionStageFailure(cleanKey, finalLease, reason)
                 }
             }
         }
@@ -1823,7 +1833,10 @@ class MainActivity : FragmentActivity() {
             addAction(ACTION_PIP_SKIP85)
         }
         hlsPrefetchEngine.onEpisodeProgressChanged = { epKey, ratio ->
-            if (epKey == hlsPrefetchEngine.activeEpisodeKey) {
+            val cleanEp = epKey.trim()
+            val matchesActive = cleanEp.equals(hlsPrefetchEngine.activeEpisodeKey.trim(), ignoreCase = true) ||
+                cleanEp.equals(hlsPrefetchEngine.activeBufferEpisodeKey.trim(), ignoreCase = true)
+            if (cleanEp.isNotBlank() && matchesActive) {
                 activeController?.dispatchCacheProgress(ratio)
             }
         }

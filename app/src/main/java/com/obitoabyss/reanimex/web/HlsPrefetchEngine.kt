@@ -157,7 +157,7 @@ class HlsPrefetchEngine(
     private val lastProgressEmitMs = ConcurrentHashMap<String, Long>()
 
     @Volatile var activeEpisodeKey: String = ""
-    @Volatile private var activeBufferEpisodeKey: String = ""
+    @Volatile var activeBufferEpisodeKey: String = ""
     @Volatile var preferredQuality: String = "auto"
     @Volatile var downloadSubsMode: String = com.obitoabyss.reanimex.data.SitePrefs.DL_SUBS_ALL
     @Volatile var downloadAllAudio: Boolean = true
@@ -3703,12 +3703,17 @@ class HlsPrefetchEngine(
         val epPinned = episodeKey.isNotBlank() && pinnedEpisodes.contains(episodeKey)
 
         val trackDisp = if (isAudioTrack) audioBufferDispatcher else videoBufferDispatcher
-        val batchTotal = urls.size.coerceAtLeast(1)
-        val batchDone = java.util.concurrent.atomic.AtomicInteger(0)
+        val fullListForRatio = if (!fullPlaylistUrls.isNullOrEmpty()) fullPlaylistUrls else urls
+        val fullTotal = fullListForRatio.size.coerceAtLeast(1)
+        val preCachedPrefix = if (!isAudioTrack && fullListForRatio.size > urls.size) {
+            val batchSet = urls.toHashSet()
+            fullListForRatio.count { seg -> !batchSet.contains(seg) && File(cacheDir, cacheKey(seg)).let { it.exists() && it.length() > 0L } }
+        } else 0
+        val batchDone = java.util.concurrent.atomic.AtomicInteger(preCachedPrefix)
         val emitBufferTick = {
             if (!isAudioTrack && episodeKey.isNotBlank()) {
                 val done = batchDone.incrementAndGet()
-                val ratio = (done.toFloat() / batchTotal.toFloat()).coerceIn(0f, 1f)
+                val ratio = (done.toFloat() / fullTotal.toFloat()).coerceIn(0f, 1f)
                 val now = System.currentTimeMillis()
                 val prev = lastProgressEmitMs[episodeKey] ?: 0L
                 if (ratio >= 0.999f || now - prev >= 220L) {
@@ -4315,7 +4320,7 @@ class HlsPrefetchEngine(
         preferredQuality: String = SitePrefs.DL_QUALITY_AUTO,
         subsMode: String = SitePrefs.DL_SUBS_ALL,
         generation: Long = 0L,
-        onHlsResolved: (() -> Unit)? = null
+        onHlsResolved: (() -> Long)? = null
     ): Result<Unit> = runCatching {
         val cleanKey = episodeKey.trim()
         require(cleanKey.isNotBlank()) { "Blank episodeKey" }
@@ -4400,7 +4405,8 @@ class HlsPrefetchEngine(
             if (!ck.isNullOrBlank()) directHeaders["Cookie"] = ck
         }
 
-        if (generation > 0L && !offlineEngine.isGenerationCurrent(cleanKey, generation)) error("Download generation $generation superseded for $cleanKey")
+        var effectiveGen = generation
+        if (effectiveGen > 0L && !offlineEngine.isGenerationCurrent(cleanKey, effectiveGen)) error("Download generation $effectiveGen superseded for $cleanKey")
         val initialKind = AniyomiMatcherRules.classifyStreamType(resolved.streamType, url)
         val resolvedKind = if (initialKind == ExtensionStreamType.UNKNOWN) {
             probeStreamType(url, directHeaders)
@@ -4410,8 +4416,8 @@ class HlsPrefetchEngine(
         when (resolvedKind) {
             ExtensionStreamType.DIRECT_FILE -> {
                 cancelAllEngine1Prefetches()
-                offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = generation)
-                onPlaylistQueued?.invoke(cleanKey, generation)
+                offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = effectiveGen)
+                onPlaylistQueued?.invoke(cleanKey, effectiveGen)
                 return@runCatching
             }
             ExtensionStreamType.UNKNOWN -> {
@@ -4419,8 +4425,9 @@ class HlsPrefetchEngine(
             }
             ExtensionStreamType.HLS -> {
                 // Transfer ownership to EXTENSION_HLS immediately before fetching playlists
-                // so a transient playlist timeout/502 retries cleanly without re-resolving.
-                onHlsResolved?.invoke()
+                // and adopt the newly promoted generation so OfflineDownloadEngine stays in lockstep.
+                val promotedGen = onHlsResolved?.invoke() ?: effectiveGen
+                if (promotedGen > 0L) effectiveGen = promotedGen
             }
         }
 
@@ -4583,11 +4590,11 @@ class HlsPrefetchEngine(
         } else null
 
         cancelAllEngine1Prefetches()
-        offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), generation)
+        offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), effectiveGen)
         if (audioManifest != null) {
-            offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), generation)
+            offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), effectiveGen)
         }
-        onPlaylistQueued?.invoke(cleanKey, generation)
+        onPlaylistQueued?.invoke(cleanKey, effectiveGen)
         logger.log("EXT", "Enqueued Aniyomi HLS stream for $cleanKey (${videoManifest.segments.size} segments)")
     }.onFailure { if (it is CancellationException) throw it }
 

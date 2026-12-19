@@ -158,9 +158,9 @@ object AniyomiMatcherRules {
         if (explicitType == ExtensionStreamType.DIRECT_FILE || explicitType == ExtensionStreamType.HLS) {
             return explicitType
         }
-        val isLocalProxyHls = (url.startsWith("http://127.0.0.1:", ignoreCase = true) ||
-            url.startsWith("http://localhost:", ignoreCase = true)) &&
-            url.contains("/_kp/", ignoreCase = true)
+        val isLocalProxyHls = runCatching {
+            MediaUrlValidator.isLocalExtensionProxy(java.net.URI(url))
+        }.getOrDefault(false)
         if (url.contains(".m3u8", ignoreCase = true) || url.contains("m3u8", ignoreCase = true) || isLocalProxyHls) {
             return ExtensionStreamType.HLS
         }

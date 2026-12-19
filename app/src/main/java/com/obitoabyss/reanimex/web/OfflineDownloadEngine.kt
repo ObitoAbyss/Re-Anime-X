@@ -3015,25 +3015,8 @@ class OfflineDownloadEngine(
                         }
                     }
                 }
-                // Try parallel byte-range chunking for fresh >10 MB direct files when server supports Accept-Ranges: bytes
-                if (totalRead == 0L) {
-                    val parallelResult = tryParallelDirectRangeDownload(
-                        clean = clean,
-                        url = url,
-                        directHeaders = directHeaders,
-                        partFile = partFile,
-                        meta = meta,
-                        effectiveGen = effectiveGen
-                    )
-                    if (parallelResult != null) {
-                        contentLen = parallelResult.totalBytes
-                        totalRead = parallelResult.totalBytes
-                        lastCType = parallelResult.contentType
-                        lastCDisp = parallelResult.contentDisposition
-                        headLen = parallelResult.headBytes.copyInto(headBytes).let { parallelResult.headLen }
-                        completedTransfer = true
-                    }
-                }
+                // Use a single clean streaming connection (with Range resume) for direct download hosters.
+                // Multi-connection Range bursts (1 probe + 4 workers) immediately trigger HTTP 429 rate-limits on direct MKV hosters.
                 while (attempt < maxAttempts && !completedTransfer) {
                     currentCoroutineContext().ensureActive()
                     attempt++
@@ -3158,7 +3141,12 @@ class OfflineDownloadEngine(
                         currentCoroutineContext().ensureActive()
                         lastIoErr = ioe
                         if (attempt < maxAttempts) {
-                            val backoffMs = (1200L shl (attempt - 1)).coerceAtMost(5000L)
+                            val is429 = ioe.message?.contains("429") == true
+                            val backoffMs = if (is429) {
+                                (2500L shl (attempt - 1)).coerceAtMost(10_000L)
+                            } else {
+                                (1200L shl (attempt - 1)).coerceAtMost(5000L)
+                            }
                             logger.log("OFFLINE", "Direct download retry $attempt/${maxAttempts - 1} for $clean at $totalRead bytes: ${ioe.message}")
                             delay(backoffMs)
                         } else {

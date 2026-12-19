@@ -1,17 +1,14 @@
-## What's New in v1.1.0
+## What's New in v1.2.0-nightly.3
 
 ### Features
-- **Re:anime X Nightly Edition:** You can now install **Re:anime X Nightly** side-by-side with Stable (different icon and separate updates) to test upcoming features without risking your main app. Quick download links for both editions are now in **Settings → Updates**.
-- **Upgraded App Lock & Privacy:** Added a dedicated **App Lock & Privacy** menu where you can choose a **Digits PIN** (opens the number pad), a full **Password**, or **Fingerprint / Face Unlock**, set an auto-lock timer, and enable a true **Pitch-Black Recents Screen** to hide your app preview in the Android app switcher.
-- **Live Glass Blur:** Settings, Discord RPC settings, popups, and the floating Edge Pill now feature smooth, real-time glass blur on Android 12+ (with a clean dark fallback on older phones or Battery Saver).
-- **Updated Default Mirrors (`/home` & `reanime.wtf`):** Preset domains now open straight to `/home` (`reanime.cz/home`, `reanime.to/home`, and the newly added `reanime.wtf/home`) with full ad-blocker support.
+- **Session-Only Unlimited Buffer Engine:** Episode buffering now runs in temporary app cache (auto-cleared on exit or episode switch) with no 250-segment cap, faster parallel fetching, and a circular progress ring around the ⚡ Buffer button.
+- **Stronger Built-In Ad & Redirect Blocker:** Expanded ad/tracker blocklists and blocked click-jacked ad redirects inside the player.
 
 ### Bug Fixes
-- **Bottom Navigation Bar Overlap:** Fixed the bottom site menu sitting behind Android's 3-button or gesture navigation bar so every button is easy to tap, while keeping fullscreen video and PiP edge-to-edge.
-- **Faster, More Reliable Downloads:** Improved download speeds, live speed tracking, multi-audio track saving, and MKV video packing so offline episodes finish cleanly without errors.
-- **Discord Rich Presence:** Fixed custom buttons when links were blank and fixed the live preview so it accurately shows what you're currently watching or browsing.
-- **Smoother Navigation & Popups:** Fixed overlapping screens so App Lock, Update alerts, and Discord login always appear cleanly on top.
+- **Helper (Extension) Downloads Fixed:** Fixed direct hoster `HTTP 429` rate-limiting (switched from 4-connection bursts to a clean single-stream transfer with smart backoff), fixed local extension proxy loopback URLs getting blocked or silently stalling on generation promotion, added 15-second per-hoster timeouts to stop 60-second hangs, and improved quality matching so requested resolutions like 720p are preferred over lower tracks.
+- **Online Player Grey Buffered Progress Bar:** Fixed ArtPlayer overwriting the grey buffered progress bar back down to the 30-second browser buffer, and matched active Buffer episode keys so full-episode disk buffer progress stays visible.
+- **Buffer Seek Reset Fixed:** Stopped seeking from re-triggering Buffer and resetting the progress ring backward; progress now tracks true full-episode cache completion.
+- **Faster 2nd Audio & Site Loading:** Sped up secondary audio track downloads up to full configured workers with in-memory AES-128 decryption, bypassed unnecessary image/cover interception, and gated heavy DOM patches off `/home`.
 
 ### UI / Polish
-- **Crisp New Vector Icons:** Upgraded both Stable and Nightly app icons to sharp, scalable vector icons.
-- **Refined Sheets & Edge Pill:** Made Settings tabs full edge-to-edge width and smoothed out the floating Edge Pill animation.
+- **Circular Buffer Ring:** Fixed-width Buffer button with a smooth circular SVG progress ring so the player toolbar never shifts while buffering.
