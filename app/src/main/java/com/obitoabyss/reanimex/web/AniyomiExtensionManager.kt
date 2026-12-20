@@ -564,7 +564,7 @@ class AniyomiExtensionManager(
                 emptyList()
             }
 
-            val hlsVideos = mutableListOf<Video>()
+            val hlsTaggedVideos = mutableListOf<Pair<String, Video>>()
             val requestedHeight = qTag?.toIntOrNull()
             var deferredDirectCandidate: Pair<String, Video>? = null
             if (hosters.isNotEmpty()) {
@@ -585,11 +585,22 @@ class AniyomiExtensionManager(
                     }
                 ))
 
-                if (wantDub && hosters.none { it.hosterName.contains("dub", ignoreCase = true) }) {
+                val anyLangMatch = hosters.any { h ->
+                    val hn = h.hosterName.lowercase()
+                    if (wantDub) hn.contains("dub") else !hn.contains("dub")
+                }
+                if (wantDub && !anyLangMatch) {
                     logger.log("EXT", "No Dub hoster available for Ep $epNumStr; falling back to Sub")
                 }
                 for (h in orderedHosters) {
                     currentCoroutineContext().ensureActive()
+                    val hLangMatch = if (wantDub) h.hosterName.contains("dub", ignoreCase = true)
+                        else !h.hosterName.contains("dub", ignoreCase = true)
+                    // orderedHosters puts all matching-language hosters first; once we already have HLS streams in the requested language, stop probing wrong-language hosters.
+                    if (!hLangMatch && hlsTaggedVideos.any { (hn, v) ->
+                            val label = "$hn ${v.videoTitle}".lowercase()
+                            if (wantDub) label.contains("dub") else !label.contains("dub")
+                        }) break
                     val isDirectHoster = h.hosterName.contains("Download", ignoreCase = true)
                     if (isDirectHoster && skipDirectHosters) continue
                     val hv = try {
@@ -642,28 +653,29 @@ class AniyomiExtensionManager(
                             continue
                         }
                     } else {
-                        hlsVideos.addAll(hv)
+                        hv.forEach { hlsTaggedVideos.add(h.hosterName to it) }
                         val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
-                        val matchingLangVideos = hlsVideos.filter { v ->
-                            val q = v.videoTitle.lowercase()
-                            if (wantDub) q.contains("dub") else !q.contains("dub")
+                        val matchingLangVideos = hlsTaggedVideos.filter { (hn, v) ->
+                            val label = "$hn ${v.videoTitle}".lowercase()
+                            if (wantDub) label.contains("dub") else !label.contains("dub")
                         }
                         val hasRequestedLang = matchingLangVideos.isNotEmpty()
-                        val hasDesiredQuality = requestedHeight == null || matchingLangVideos.any { v ->
+                        val qualityCheckPool = if (hasRequestedLang) matchingLangVideos else hlsTaggedVideos
+                        val hasDesiredQuality = requestedHeight == null || qualityCheckPool.any { (_, v) ->
                             val vh = v.resolution?.takeIf { it > 0 }
                                 ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
                                 ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
                             vh == null || vh == requestedHeight
                         }
-                        // Break immediately once a preferred-server matching-language HLS hoster offers the requested quality (or a master playlist).
-                        if (hosterMatchesServer && hasRequestedLang && hasDesiredQuality) break
+                        // Break immediately once a preferred-server matching-language HLS hoster (or any hoster on Sub-only anime) offers the requested quality (or a master playlist).
+                        if (hosterMatchesServer && (hasRequestedLang || !anyLangMatch) && hasDesiredQuality) break
                     }
                 }
             }
 
-            if (hlsVideos.isEmpty()) {
+            if (hlsTaggedVideos.isEmpty()) {
                 try {
-                    hlsVideos.addAll(source.getVideoList(epObj))
+                    source.getVideoList(epObj).forEach { hlsTaggedVideos.add("" to it) }
                 } catch (_: UnsupportedOperationException) {
                     // Expected on pure lib 16 extensions
                 } catch (err: Throwable) {
@@ -674,7 +686,7 @@ class AniyomiExtensionManager(
                 }
             }
 
-            if (hlsVideos.isEmpty() && deferredDirectCandidate != null) {
+            if (hlsTaggedVideos.isEmpty() && deferredDirectCandidate != null) {
                 val (hName, ddlCand) = deferredDirectCandidate!!
                 val resolvedDdl = resolveSingleVideoStrict(source, ddlCand)
                 if (resolvedDdl.isSuccess) {
@@ -684,21 +696,22 @@ class AniyomiExtensionManager(
                 }
             }
 
-            if (hlsVideos.isEmpty()) {
+            if (hlsTaggedVideos.isEmpty()) {
                 val detail = lastStageError ?: "[Stage: videoList] returned 0 streams"
                 error("Extension ${chosenExt.name} failed for Ep $epNumStr: $detail")
             }
 
-            val exactLangPool = hlsVideos.filter { v ->
-                val q = v.videoTitle.lowercase()
-                if (wantDub) q.contains("dub") else !q.contains("dub")
+            val exactLangPool = hlsTaggedVideos.filter { (hn, v) ->
+                val label = "$hn ${v.videoTitle}".lowercase()
+                if (wantDub) label.contains("dub") else !label.contains("dub")
             }
             val matchedRequestedLang = exactLangPool.isNotEmpty()
-            val langPool = if (matchedRequestedLang) exactLangPool else hlsVideos
+            val langPool = if (matchedRequestedLang) exactLangPool else hlsTaggedVideos
             val serverOrderedPool = langPool.sortedWith(
-                compareByDescending<Video> { preferredServer.isNotBlank() && it.videoTitle.contains(preferredServer, ignoreCase = true) }
-                    .thenByDescending { it.preferred }
-            )
+                compareByDescending<Pair<String, Video>> { (hn, v) ->
+                    preferredServer.isNotBlank() && (hn.contains(preferredServer, ignoreCase = true) || v.videoTitle.contains(preferredServer, ignoreCase = true))
+                }.thenByDescending { it.second.preferred }
+            ).map { it.second }
             val pickedRaw = AniyomiMatcherRules.selectBestQualityCandidate(
                 candidates = serverOrderedPool,
                 preferredQuality = preferredQuality,
@@ -731,10 +744,10 @@ class AniyomiExtensionManager(
             var altAudioUrl: String? = null
             var altAudioLabel: String? = null
             if (wantAllAudio && matchedRequestedLang && chosenVideo.audioTracks.size < 2) {
-                var altPool = hlsVideos.filter { v ->
-                    val q = v.videoTitle.lowercase()
-                    if (wantDub) !q.contains("dub") else q.contains("dub")
-                }
+                var altPool = hlsTaggedVideos.filter { (hn, v) ->
+                    val label = "$hn ${v.videoTitle}".lowercase()
+                    if (wantDub) !label.contains("dub") else label.contains("dub")
+                }.map { it.second }
                 // Lazy single-hoster probe for opposite-language audio only when chosenVideo didn't embed >=2 tracks
                 if (altPool.isEmpty() && hosters.isNotEmpty()) {
                     val altHosters = hosters.filter { h ->
@@ -748,7 +761,7 @@ class AniyomiExtensionManager(
                     )
                     val probeHoster = altHosters.firstOrNull()
                     if (probeHoster != null) {
-                        val extraVids = runCatching { source.getVideoList(probeHoster) }.getOrNull().orEmpty()
+                        val extraVids = runCatching { withTimeoutOrNull(15_000L) { source.getVideoList(probeHoster) } }.getOrNull().orEmpty()
                         if (extraVids.isNotEmpty()) {
                             altPool = extraVids
                             logger.log("EXT", "Lazy-probed alternate-language hoster '${probeHoster.hosterName}' (${extraVids.size} video(s))")

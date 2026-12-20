@@ -886,7 +886,10 @@ class MainActivity : FragmentActivity() {
         }
         when (lease.owner) {
             DownloadOwner.EXTENSION_DIRECT -> {
-                if (reason.contains("[Stage: search]", ignoreCase = true)) {
+                val skipHlsRetry = reason.contains("[Stage: search]", ignoreCase = true) ||
+                    reason.contains("UnknownHostException", ignoreCase = true) ||
+                    reason.contains("Unable to resolve host", ignoreCase = true)
+                if (skipHlsRetry) {
                     val nextLease = downloadOwnershipRegistry.transition(
                         cleanKey, lease.generation, DownloadOwner.EXTENSION_DIRECT, DownloadOwner.BUILTIN, "Direct: $reason"
                     ) ?: return

@@ -227,7 +227,8 @@ object MediaHttpClient {
                     }
                     if (res.isPermanent || attempt == totalAttempts - 1) return res
                     val waitMs = res.retryAfterMs?.coerceIn(250L, MAX_RETRY_AFTER_MS)
-                        ?: backoffDelayMs(attempt)
+                        ?: if (res.statusCode == 429) rateLimitBackoffDelayMs(attempt)
+                        else backoffDelayMs(attempt)
                     delay(waitMs)
                     lastResult = res
                 }
@@ -779,6 +780,12 @@ object MediaHttpClient {
     private fun backoffDelayMs(attempt: Int): Long {
         val base = 450L * (1L shl attempt.coerceIn(0, 4))
         val jitter = Random.nextLong(0L, 250L)
+        return (base + jitter).coerceAtMost(MAX_RETRY_AFTER_MS)
+    }
+
+    private fun rateLimitBackoffDelayMs(attempt: Int): Long {
+        val base = (2000L * (1L shl attempt.coerceIn(0, 3))).coerceAtMost(10_000L)
+        val jitter = Random.nextLong(200L, 700L)
         return (base + jitter).coerceAtMost(MAX_RETRY_AFTER_MS)
     }
 
