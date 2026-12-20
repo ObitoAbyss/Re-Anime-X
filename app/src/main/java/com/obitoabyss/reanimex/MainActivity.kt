@@ -886,6 +886,20 @@ class MainActivity : FragmentActivity() {
         }
         when (lease.owner) {
             DownloadOwner.EXTENSION_DIRECT -> {
+                if (reason.contains("[Stage: search]", ignoreCase = true)) {
+                    val nextLease = downloadOwnershipRegistry.transition(
+                        cleanKey, lease.generation, DownloadOwner.EXTENSION_DIRECT, DownloadOwner.BUILTIN, "Direct: $reason"
+                    ) ?: return
+                    debugLogger.log("EXT", "Extension search failed for Ep ${qItem.ep} ($reason) — falling back straight to Built-in downloader", isError = true)
+                    hlsPrefetchEngine.offlineEngine.deletePartialDirectFile(cleanKey)
+                    startBackgroundEpisodeDownload(
+                        cleanKey, qItem.slug, qItem.title, qItem.ep,
+                        effectiveLang, qItem.server, qItem.watchUrl, qItem.posterUrl,
+                        existingLease = nextLease,
+                        forcedQuality = qItem.qualityOverride ?: activeSettings.downloadQuality
+                    )
+                    return
+                }
                 val nextLease = downloadOwnershipRegistry.transition(
                     cleanKey, lease.generation, DownloadOwner.EXTENSION_DIRECT, DownloadOwner.EXTENSION_HLS, "Direct: $reason"
                 ) ?: return

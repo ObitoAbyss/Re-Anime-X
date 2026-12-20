@@ -466,7 +466,8 @@ class AniyomiExtensionManager(
                     .sortedByDescending { it.second }
                 val (best, bestScore) = scored.first()
                 val second = scored.getOrNull(1)
-                val isTieOrNearTie = second != null && (bestScore - second.second) <= 5
+                val isUniqueExactSlug = bestScore == 100 && (second == null || second.second < 100)
+                val isTieOrNearTie = !isUniqueExactSlug && second != null && (bestScore - second.second) <= 5
                 if (bestScore < 50 || isTieOrNearTie) {
                     val sample = scored.take(3).joinToString { "'${it.first.title}'(${it.second})" }
                     error("[Stage: search] Ambiguous anime match for '$query' in ${chosenExt.name} (candidates: $sample)")
