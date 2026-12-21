@@ -96,12 +96,9 @@ enum class DownloadSpeedTier(
     );
 
     fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {
-        val base = if (isAudioTrack) audioWorkers else videoWorkers
-        return if (usesLocalExtProxy) {
-            minOf(base, if (isAudioTrack) 4 else 12)
-        } else {
-            base
-        }
+        // Honor the user's selected speed tier identically for both Built-in and Helper local proxy
+        // now that NetworkHelper uses a 32-connection/host Dispatcher + ConnectionPool.
+        return if (isAudioTrack) audioWorkers else videoWorkers
     }
 
     companion object {

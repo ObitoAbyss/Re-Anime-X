@@ -2,8 +2,10 @@ package eu.kanade.tachiyomi.network
 
 import android.content.Context
 import android.webkit.CookieManager
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -66,6 +68,11 @@ open class NetworkHelper(
     open val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
         .dns(CachingDns())
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 32
+        })
+        .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS)

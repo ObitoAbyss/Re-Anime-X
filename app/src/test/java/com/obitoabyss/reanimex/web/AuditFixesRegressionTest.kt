@@ -69,13 +69,13 @@ class AuditFixesRegressionTest {
     }
 
     @Test
-    fun downloadSpeedTierScalesHelperProxyWorkersUpToTwelveAndFour() {
+    fun downloadSpeedTierScalesHelperProxyWorkersToFullConfiguredTier() {
         assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
         assertEquals(8, DownloadSpeedTier.FAST.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
         assertEquals(12, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
-        assertEquals(12, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
+        assertEquals(20, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
         assertEquals(4, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
-        assertEquals(4, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+        assertEquals(6, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
     }
 
     @Test
