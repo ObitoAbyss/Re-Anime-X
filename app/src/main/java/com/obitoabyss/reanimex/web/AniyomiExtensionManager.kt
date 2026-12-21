@@ -20,9 +20,15 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -98,6 +104,62 @@ class AniyomiExtensionManager(
     private val logger: DebugLogger
 ) {
     private val appContext = context.applicationContext
+    // Detached IO scope so true wall-clock timeouts unblock even when an extension uses synchronous blocking OkHttp .execute()
+    private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private data class HosterProbeResult(
+        val hoster: Hoster,
+        val videos: List<Video>,
+        val error: String? = null,
+        val timedOut: Boolean = false
+    )
+
+    private suspend fun probeHosterVideosWithWallTimeout(
+        source: AnimeCatalogueSource,
+        hoster: Hoster,
+        timeoutMs: Long = 12_000L
+    ): HosterProbeResult {
+        val pre = hoster.videoList?.takeIf { it.isNotEmpty() }
+        if (pre != null) return HosterProbeResult(hoster, pre)
+
+        val resultSignal = CompletableDeferred<HosterProbeResult>()
+        val workerJob = probeScope.launch {
+            try {
+                val list = source.getVideoList(hoster)
+                resultSignal.complete(HosterProbeResult(hoster, list))
+            } catch (err: Throwable) {
+                if (err is kotlinx.coroutines.CancellationException) {
+                    resultSignal.cancel(err)
+                } else {
+                    resultSignal.complete(
+                        HosterProbeResult(
+                            hoster = hoster,
+                            videos = emptyList(),
+                            error = "[Stage: getVideoList(${hoster.hosterName})] ${err::class.java.simpleName}: ${err.message}"
+                        )
+                    )
+                }
+            }
+        }
+
+        return try {
+            val res = withTimeoutOrNull(timeoutMs) { resultSignal.await() }
+            if (res != null) {
+                res
+            } else {
+                workerJob.cancel()
+                HosterProbeResult(
+                    hoster = hoster,
+                    videos = emptyList(),
+                    error = "[Stage: getVideoList(${hoster.hosterName})] Timed out after ${timeoutMs / 1000L}s",
+                    timedOut = true
+                )
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            workerJob.cancel()
+            throw ce
+        }
+    }
     private val loadedSourcesByKey = ConcurrentHashMap<String, List<AnimeSource>>()
     private val runningHttpServers = ConcurrentHashMap<Long, HttpServer>()
     private val httpServerLock = Any()
@@ -592,39 +654,40 @@ class AniyomiExtensionManager(
                 if (wantDub && !anyLangMatch) {
                     logger.log("EXT", "No Dub hoster available for Ep $epNumStr; falling back to Sub")
                 }
-                for (h in orderedHosters) {
-                    currentCoroutineContext().ensureActive()
-                    val hLangMatch = if (wantDub) h.hosterName.contains("dub", ignoreCase = true)
-                        else !h.hosterName.contains("dub", ignoreCase = true)
-                    // orderedHosters puts all matching-language hosters first; once we already have HLS streams in the requested language, stop probing wrong-language hosters.
-                    if (!hLangMatch && hlsTaggedVideos.any { (hn, v) ->
-                            val label = "$hn ${v.videoTitle}".lowercase()
-                            if (wantDub) label.contains("dub") else !label.contains("dub")
-                        }) break
-                    val isDirectHoster = h.hosterName.contains("Download", ignoreCase = true)
-                    if (isDirectHoster && skipDirectHosters) continue
-                    val hv = try {
-                        val pre = h.videoList?.takeIf { it.isNotEmpty() }
-                        if (pre != null) pre
-                        else withTimeoutOrNull(15_000L) { source.getVideoList(h) } ?: run {
-                            lastStageError = "[Stage: getVideoList(${h.hosterName})] Timed out after 15s"
-                            logger.log("EXT", lastStageError!!, isError = true)
-                            emptyList()
-                        }
-                    } catch (err: Throwable) {
-                        if (err is kotlinx.coroutines.CancellationException) throw err
-                        lastStageError = "[Stage: getVideoList(${h.hosterName})] ${err::class.java.simpleName}: ${err.message}"
-                        logger.log("EXT", lastStageError!!, isError = true)
-                        emptyList()
+                val heightFn: (Video) -> Int? = { v ->
+                    v.resolution?.takeIf { it > 0 }
+                        ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
+                        ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
+                }
+                val isLangMatchFn: (Hoster) -> Boolean = { h ->
+                    if (wantDub) h.hosterName.contains("dub", ignoreCase = true)
+                    else !h.hosterName.contains("dub", ignoreCase = true)
+                }
+                val isDirectFn: (Hoster) -> Boolean = { h ->
+                    h.hosterName.contains("Download", ignoreCase = true)
+                }
+                val hasDesiredQualityIn: (List<Pair<String, Video>>) -> Boolean = { pool ->
+                    requestedHeight == null || pool.any { (_, v) ->
+                        val vh = heightFn(v)
+                        vh == null || vh == requestedHeight
                     }
-                    if (hv.isEmpty()) continue
+                }
 
-                    if (isDirectHoster) {
-                        val heightFn: (Video) -> Int? = { v ->
-                            v.resolution?.takeIf { it > 0 }
-                                ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
-                                ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
+                val matchingDirectHosters = orderedHosters.filter { isLangMatchFn(it) && isDirectFn(it) }
+                val matchingHlsHosters = orderedHosters.filter { isLangMatchFn(it) && !isDirectFn(it) }
+                val fallbackHosters = orderedHosters.filter { !isLangMatchFn(it) }
+
+                // Phase 1: Try matching-language direct download hosters sequentially (instant for 1080p/Best)
+                if (!skipDirectHosters) {
+                    for (h in matchingDirectHosters) {
+                        currentCoroutineContext().ensureActive()
+                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                        if (probe.error != null) {
+                            lastStageError = probe.error
+                            logger.log("EXT", probe.error, isError = true)
                         }
+                        val hv = probe.videos
+                        if (hv.isEmpty()) continue
                         val candidateDdl = AniyomiMatcherRules.selectBestQualityCandidate(
                             candidates = hv.sortedByDescending { it.preferred },
                             preferredQuality = preferredQuality,
@@ -650,26 +713,104 @@ class AniyomiExtensionManager(
                             val err = resolvedDdl.exceptionOrNull()
                             lastStageError = "[Stage: resolveVideo(${h.hosterName})] ${err?.javaClass?.simpleName}: ${err?.message}"
                             logger.log("EXT", "$lastStageError — falling back to HLS", isError = true)
-                            continue
+                        }
+                    }
+                }
+
+                // Phase 2: Probe matching-language HLS hosters in parallel (batches of up to 3) with true 12s wall-clock timeout
+                for (batch in matchingHlsHosters.chunked(3)) {
+                    currentCoroutineContext().ensureActive()
+                    if (batch.size == 1) {
+                        val h = batch[0]
+                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                        if (probe.error != null) {
+                            lastStageError = probe.error
+                            logger.log("EXT", probe.error, isError = true)
+                        }
+                        if (probe.videos.isNotEmpty()) {
+                            probe.videos.forEach { hlsTaggedVideos.add(h.hosterName to it) }
+                            if (hasDesiredQualityIn(hlsTaggedVideos)) break
                         }
                     } else {
-                        hv.forEach { hlsTaggedVideos.add(h.hosterName to it) }
-                        val hosterMatchesServer = preferredServer.isBlank() || h.hosterName.contains(preferredServer, ignoreCase = true)
-                        val matchingLangVideos = hlsTaggedVideos.filter { (hn, v) ->
-                            val label = "$hn ${v.videoTitle}".lowercase()
-                            if (wantDub) label.contains("dub") else !label.contains("dub")
+                        val channel = Channel<HosterProbeResult>(Channel.UNLIMITED)
+                        val probeJobs = mutableListOf<Job>()
+                        try {
+                            for (h in batch) {
+                                probeJobs += probeScope.launch {
+                                    val res = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                                    channel.trySend(res)
+                                }
+                            }
+                            var gotDesired = false
+                            for (i in 0 until batch.size) {
+                                currentCoroutineContext().ensureActive()
+                                val probe = channel.receive()
+                                if (probe.error != null) {
+                                    lastStageError = probe.error
+                                    logger.log("EXT", probe.error, isError = true)
+                                }
+                                if (probe.videos.isNotEmpty()) {
+                                    probe.videos.forEach { hlsTaggedVideos.add(probe.hoster.hosterName to it) }
+                                    if (hasDesiredQualityIn(hlsTaggedVideos)) {
+                                        gotDesired = true
+                                        break
+                                    }
+                                }
+                            }
+                            if (gotDesired) break
+                        } finally {
+                            probeJobs.forEach { it.cancel() }
+                            channel.close()
                         }
-                        val hasRequestedLang = matchingLangVideos.isNotEmpty()
-                        val qualityCheckPool = if (hasRequestedLang) matchingLangVideos else hlsTaggedVideos
-                        val hasDesiredQuality = requestedHeight == null || qualityCheckPool.any { (_, v) ->
-                            val vh = v.resolution?.takeIf { it > 0 }
-                                ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
-                                ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
-                            vh == null || vh == requestedHeight
+                    }
+                }
+
+                // Phase 3: Only if no matching-language HLS streams were found, probe fallback-language hosters sequentially
+                if (hlsTaggedVideos.isEmpty()) {
+                    for (h in fallbackHosters) {
+                        currentCoroutineContext().ensureActive()
+                        val isDirectHoster = isDirectFn(h)
+                        if (isDirectHoster && skipDirectHosters) continue
+                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                        if (probe.error != null) {
+                            lastStageError = probe.error
+                            logger.log("EXT", probe.error, isError = true)
                         }
-                        // Break immediately once a preferred-server matching-language HLS hoster offers the requested quality (or a master playlist),
-                        // OR immediately after the first working fallback HLS hoster once all matching-language hosters have been tried (!hLangMatch).
-                        if (!hLangMatch || (hosterMatchesServer && (hasRequestedLang || !anyLangMatch) && hasDesiredQuality)) break
+                        val hv = probe.videos
+                        if (hv.isEmpty()) continue
+
+                        if (isDirectHoster) {
+                            val candidateDdl = AniyomiMatcherRules.selectBestQualityCandidate(
+                                candidates = hv.sortedByDescending { it.preferred },
+                                preferredQuality = preferredQuality,
+                                heightExtractor = heightFn
+                            )
+                            if (candidateDdl == null) {
+                                logger.log("EXT", "Skipping direct hoster '${h.hosterName}' (no usable video candidate); falling back to HLS")
+                                continue
+                            }
+                            val ddlHeight = heightFn(candidateDdl)
+                            if (requestedHeight != null && requestedHeight < 1080 && (ddlHeight == null || ddlHeight > requestedHeight)) {
+                                if (deferredDirectCandidate == null) deferredDirectCandidate = h.hosterName to candidateDdl
+                                logger.log("EXT", "Deferring direct hoster '${h.hosterName}' (${ddlHeight?.let { "${it}p" } ?: "unlabeled"}) to honor preferred quality ${preferredQuality} via HLS")
+                                continue
+                            }
+                            val resolvedDdl = resolveSingleVideoStrict(source, candidateDdl)
+                            if (resolvedDdl.isSuccess) {
+                                val v = resolvedDdl.getOrThrow()
+                                logger.log("EXT", "Selected direct download hoster '${h.hosterName}' -> ${v.videoTitle}")
+                                return@runCatching buildResolvedEpisode(source, chosenExt.name, v, streamType = ExtensionStreamType.DIRECT_FILE)
+                            } else {
+                                val err = resolvedDdl.exceptionOrNull()
+                                lastStageError = "[Stage: resolveVideo(${h.hosterName})] ${err?.javaClass?.simpleName}: ${err?.message}"
+                                logger.log("EXT", "$lastStageError — falling back to HLS", isError = true)
+                                continue
+                            }
+                        } else {
+                            hv.forEach { hlsTaggedVideos.add(h.hosterName to it) }
+                            // Break immediately after the first working fallback HLS hoster
+                            break
+                        }
                     }
                 }
             }
@@ -762,7 +903,7 @@ class AniyomiExtensionManager(
                     )
                     val probeHoster = altHosters.firstOrNull()
                     if (probeHoster != null) {
-                        val extraVids = runCatching { withTimeoutOrNull(15_000L) { source.getVideoList(probeHoster) } }.getOrNull().orEmpty()
+                        val extraVids = runCatching { probeHosterVideosWithWallTimeout(source, probeHoster, 12_000L).videos }.getOrNull().orEmpty()
                         if (extraVids.isNotEmpty()) {
                             altPool = extraVids
                             logger.log("EXT", "Lazy-probed alternate-language hoster '${probeHoster.hosterName}' (${extraVids.size} video(s))")
