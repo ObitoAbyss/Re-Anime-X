@@ -689,8 +689,16 @@ class MainActivity : FragmentActivity() {
     private var lastDownloadsPushMs: Long = 0L
 
     private fun pushDownloadsJsonAsync(force: Boolean = true) {
+        if (!force) {
+            val curUrl = activeUrlState.value
+            val needsLiveBadges = curUrl.contains("/watch/", ignoreCase = true) ||
+                curUrl.contains("/anime/", ignoreCase = true) ||
+                curUrl.contains("/watchlist", ignoreCase = true) ||
+                curUrl.contains(ReAnimeWebController.OFFLINE_LOCAL_HOST, ignoreCase = true)
+            if (!needsLiveBadges) return
+        }
         val now = System.currentTimeMillis()
-        if (!force && now - lastDownloadsPushMs < 700L) return
+        if (!force && now - lastDownloadsPushMs < 1500L) return
         lastDownloadsPushMs = now
         lifecycleScope.launch(Dispatchers.IO) {
             val json = runCatching { hlsPrefetchEngine.exportDownloadsJson(refreshDiskStats = force) }.getOrNull() ?: return@launch
@@ -2060,9 +2068,6 @@ class MainActivity : FragmentActivity() {
         var installingExtensionProgress by remember { mutableStateOf(0f) }
         var showDiscordRpcSettings by remember { mutableStateOf(false) }
         var showDiscordLoginDialog by remember { mutableStateOf(false) }
-        val discordRpcState by discordRpcManager.connectionState.collectAsState()
-        val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
-        val activeRpcPlayback by discordRpcManager.activePlayback.collectAsState()
         val isFullscreenVideo by isFullscreenState
         val isInPipMode by isInPipModeState
         val canGoBack by canGoBackState
@@ -3205,6 +3210,9 @@ class MainActivity : FragmentActivity() {
                 LocalSheetBackdropBitmap provides sheetBackdropBitmap
             ) {
             Box(modifier = Modifier.fillMaxSize().zIndex(UiLayer.SHEETS + 1f)) {
+                val discordRpcState by discordRpcManager.connectionState.collectAsState()
+                val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
+                val activeRpcPlayback by discordRpcManager.activePlayback.collectAsState()
                 DiscordRpcSettingsSheet(
                     config = settings.discordRpc,
                     connectionState = discordRpcState,
@@ -3267,6 +3275,8 @@ class MainActivity : FragmentActivity() {
             Box(modifier = Modifier.fillMaxSize().zIndex(UiLayer.SHEETS)) {
             val sheetDownloadQueue by downloadQueueManager.queueState.collectAsState()
             val sheetQueuePaused by downloadQueueManager.isQueuePaused.collectAsState()
+            val discordRpcState by discordRpcManager.connectionState.collectAsState()
+            val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
             SettingsSheet(
                 state = SettingsUiState(
                     settings = settings,

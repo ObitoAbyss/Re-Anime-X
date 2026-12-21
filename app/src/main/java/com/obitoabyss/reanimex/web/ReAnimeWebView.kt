@@ -1411,43 +1411,55 @@ class ReAnimeWebController(
                     (function(){
                       if (window.__reanimexRpcWatcherInstalled) return;
                       window.__reanimexRpcWatcherInstalled = true;
+                      var rpcMetaCache = null;
+                      var rpcLastBrowsingHref = '';
                       function emitRpc() {
                         try {
                           if (!window.ReAnimeXBridge || !window.ReAnimeXBridge.postMessage) return;
                           var path = location.pathname || '';
                           var m = path.match(/\/watch\/([^\/?#]+)/i);
                           if (!m) {
-                            window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback', browsing: true }));
+                            rpcMetaCache = null;
+                            if (rpcLastBrowsingHref !== location.href) {
+                              rpcLastBrowsingHref = location.href;
+                              window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback', browsing: true }));
+                            }
                             return;
                           }
+                          rpcLastBrowsingHref = '';
+                          var href = location.href;
                           var slug = decodeURIComponent(m[1] || '');
                           var qs = new URLSearchParams(location.search || '');
                           var ep = qs.get('ep') || (path.match(/ep(?:isode)?[-_]?(\d+(?:\.\d+)?)/i) || [])[1] || '1';
-                          function pickGoodTitle() {
-                            var bad = /^(en\s*jp|jp\s*en|en|jp|sub|dub|home|watch|re:?anime)$/i;
-                            var cands = [];
-                            var h1 = document.querySelector('main h1, article h1, .anime-detail h1, h1');
-                            if (h1 && h1.textContent) cands.push(h1.textContent);
-                            var bc = document.querySelector('nav a[href*="/anime/"], a[href*="/anime/"]');
-                            if (bc && bc.textContent) cands.push(bc.textContent);
-                            if (document.title) cands.push(document.title);
-                            for (var i = 0; i < cands.length; i++) {
-                              var t = String(cands[i] || '').replace(/^watch\s+/i, '').replace(/\s+episode\s+\d+.*$/i, '').replace(/\s*[-|·]\s*re:?anime.*$/i, '').replace(/\s+/g, ' ').trim();
-                              if (t && t.length >= 2 && !bad.test(t)) return t;
-                            }
-                            return slug.replace(/-[a-z0-9]{5,7}$/i, '').replace(/-/g, ' ').replace(/\b\w/g, function(c){ return c.toUpperCase(); }).trim();
-                          }
-                          var rawTitle = pickGoodTitle();
-                          var posterEl = document.querySelector('img[src*="poster"], img[src*="cover"], .film-poster img, [class*="poster"] img');
-                          var posterUrl = posterEl ? (posterEl.currentSrc || posterEl.src || '') : '';
-                          var pageText = (document.body ? document.body.innerText : '').slice(0, 3500);
-                          var isNsfw = /\b(18\+|R\+|Rx|Hentai|Erotica|Adult Only|NSFW)\b/i.test(pageText);
-                          var genres = [];
-                          document.querySelectorAll('a[href*="/genre/"], .genre, .badge, [class*="tag"]').forEach(function(el){
-                            var t = (el.textContent || '').trim();
-                            if (t && t.length <= 24 && genres.length < 12) genres.push(t);
-                          });
                           var lang = /\bdub\b/i.test(qs.get('lang') || '') ? 'dub' : 'sub';
+                          if (!rpcMetaCache || rpcMetaCache.href !== href || (!rpcMetaCache.posterUrl && rpcMetaCache.tries < 3)) {
+                            function pickGoodTitle() {
+                              var bad = /^(en\s*jp|jp\s*en|en|jp|sub|dub|home|watch|re:?anime)$/i;
+                              var cands = [];
+                              var h1 = document.querySelector('main h1, article h1, .anime-detail h1, h1');
+                              if (h1 && h1.textContent) cands.push(h1.textContent);
+                              var bc = document.querySelector('nav a[href*="/anime/"], a[href*="/anime/"]');
+                              if (bc && bc.textContent) cands.push(bc.textContent);
+                              if (document.title) cands.push(document.title);
+                              for (var i = 0; i < cands.length; i++) {
+                                var t = String(cands[i] || '').replace(/^watch\s+/i, '').replace(/\s+episode\s+\d+.*$/i, '').replace(/\s*[-|·]\s*re:?anime.*$/i, '').replace(/\s+/g, ' ').trim();
+                                if (t && t.length >= 2 && !bad.test(t)) return t;
+                              }
+                              return slug.replace(/-[a-z0-9]{5,7}$/i, '').replace(/-/g, ' ').replace(/\b\w/g, function(c){ return c.toUpperCase(); }).trim();
+                            }
+                            var posterEl = document.querySelector('img[src*="poster"], img[src*="cover"], .film-poster img, [class*="poster"] img');
+                            var posterUrl = posterEl ? (posterEl.currentSrc || posterEl.src || '') : '';
+                            var mainEl = document.querySelector('main, article, .anime-detail') || document.body;
+                            var pageText = (mainEl ? (mainEl.textContent || '') : '').slice(0, 3500);
+                            var isNsfw = /\b(18\+|R\+|Rx|Hentai|Erotica|Adult Only|NSFW)\b/i.test(pageText);
+                            var genres = [];
+                            document.querySelectorAll('a[href*="/genre/"], .genre, .badge, [class*="tag"]').forEach(function(el){
+                              var t = (el.textContent || '').trim();
+                              if (t && t.length <= 24 && genres.length < 12) genres.push(t);
+                            });
+                            var prevTries = (rpcMetaCache && rpcMetaCache.href === href) ? (rpcMetaCache.tries || 0) : 0;
+                            rpcMetaCache = { href: href, title: pickGoodTitle(), posterUrl: posterUrl, isNsfw: isNsfw, genres: genres, tries: prevTries + 1 };
+                          }
                           var vid = document.querySelector('video');
                           var ifrState = window.__reanimexIframeRpcState || null;
                           var isPlaying = vid ? (!vid.paused && !vid.ended) : (ifrState ? !!ifrState.isPlaying : true);
@@ -1455,17 +1467,17 @@ class ReAnimeWebController(
                           var dur = (vid && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : (ifrState && isFinite(ifrState.durationSec) ? ifrState.durationSec : 0);
                           window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback',
                             browsing: false,
-                            title: rawTitle,
+                            title: rpcMetaCache.title,
                             slug: slug,
                             ep: String(ep),
                             lang: lang,
-                            posterUrl: posterUrl,
-                            watchUrl: location.href,
+                            posterUrl: rpcMetaCache.posterUrl,
+                            watchUrl: href,
                             isPlaying: isPlaying,
                             positionSec: pos,
                             durationSec: dur,
-                            isNsfw: isNsfw,
-                            genres: genres
+                            isNsfw: rpcMetaCache.isNsfw,
+                            genres: rpcMetaCache.genres
                           }));
                         } catch (_) {}
                       }

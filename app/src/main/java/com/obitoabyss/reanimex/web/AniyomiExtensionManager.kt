@@ -667,8 +667,9 @@ class AniyomiExtensionManager(
                                 ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
                             vh == null || vh == requestedHeight
                         }
-                        // Break immediately once a preferred-server matching-language HLS hoster (or any hoster on Sub-only anime) offers the requested quality (or a master playlist).
-                        if (hosterMatchesServer && (hasRequestedLang || !anyLangMatch) && hasDesiredQuality) break
+                        // Break immediately once a preferred-server matching-language HLS hoster offers the requested quality (or a master playlist),
+                        // OR immediately after the first working fallback HLS hoster once all matching-language hosters have been tried (!hLangMatch).
+                        if (!hLangMatch || (hosterMatchesServer && (hasRequestedLang || !anyLangMatch) && hasDesiredQuality)) break
                     }
                 }
             }

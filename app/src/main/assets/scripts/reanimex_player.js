@@ -1195,8 +1195,8 @@
           html.rx-blur-on .art-setting-panel,
           html.rx-blur-on .art-contextmenus {
             background: rgba(6, 8, 12, 0.64) !important;
-            -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
-            backdrop-filter: blur(18px) saturate(140%) !important;
+            -webkit-backdrop-filter: blur(10px) saturate(125%) !important;
+            backdrop-filter: blur(10px) saturate(125%) !important;
           }
           html.rx-blur-off .rx-blur-surface,
           html.rx-blur-off #reanimex-batch-modal > div,
@@ -2163,7 +2163,7 @@
         card.style.cssText =
           'width:100%;max-width:340px;margin:auto;' +
           (blurNow
-            ? 'background:rgba(8,10,14,0.62);-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%);'
+            ? 'background:rgba(8,10,14,0.62);-webkit-backdrop-filter:blur(10px) saturate(125%);backdrop-filter:blur(10px) saturate(125%);'
             : 'background:rgba(0,0,0,0.80);-webkit-backdrop-filter:none;backdrop-filter:none;') +
           'border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:16px;color:#fff;box-shadow:0 16px 40px rgba(0,0,0,0.65);';
 
@@ -2521,8 +2521,13 @@
     });
 
     // 1) Bottom Nav: Swap SETTINGS -> LIBRARY (or DOWNLOADS when confirmed logged out)
+    let lastNavPatchedPath = '';
     const patchNavigationAndProfileMenu = () => {
       try {
+        const curPath = location.pathname || '';
+        const hasPatchedLibNav = !!document.querySelector('[data-rx-lib-nav="1"]');
+        const hasUnpatchedProf = !!document.querySelector('a[href="/profile"]:not([data-rx-prof-renamed="1"]), a[href^="/profile?"]:not([data-rx-prof-renamed="1"])');
+        if (hasPatchedLibNav && curPath === lastNavPatchedPath && !hasUnpatchedProf) return;
         document.querySelectorAll('a[href="/profile"], a[href^="/profile?"]').forEach((a) => {
           if (a.dataset.rxProfRenamed === '1') return;
           const txt = (a.textContent || '').trim();
@@ -2608,6 +2613,9 @@
           }
         });
         updateLibNavLabel();
+        if (navItems.length > 0 && document.querySelector('[data-rx-lib-nav="1"]')) {
+          lastNavPatchedPath = curPath;
+        }
       } catch (_) {}
     };
 
@@ -2919,8 +2927,8 @@
               align-items: center;
               justify-content: center;
               background: rgba(6, 8, 12, 0.68);
-              -webkit-backdrop-filter: blur(18px) saturate(140%);
-              backdrop-filter: blur(18px) saturate(140%);
+              -webkit-backdrop-filter: blur(10px) saturate(125%);
+              backdrop-filter: blur(10px) saturate(125%);
               border: 1px solid rgba(255, 255, 255, 0.22);
               box-shadow: 0 6px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.18);
               color: #e4e4e7;
@@ -2954,8 +2962,8 @@
               gap: 6px;
               border-radius: 999px;
               background: rgba(10, 13, 18, 0.56);
-              -webkit-backdrop-filter: blur(18px) saturate(150%);
-              backdrop-filter: blur(18px) saturate(150%);
+              -webkit-backdrop-filter: blur(10px) saturate(125%);
+              backdrop-filter: blur(10px) saturate(125%);
               border: 1px solid rgba(255, 255, 255, 0.16);
               box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12);
               font: 700 11px/1 "Inter Variable", Inter, system-ui, sans-serif;
@@ -6384,8 +6392,8 @@
         hud.style.right = isVol ? 'auto' : 'max(32px, calc(env(safe-area-inset-right, 0px) + 18px))';
       }
       hud.style.background = blurOff ? 'rgba(0,0,0,0.82)' : 'rgba(10,12,16,0.58)';
-      hud.style.backdropFilter = blurOff ? 'none' : 'blur(18px) saturate(140%)';
-      hud.style.webkitBackdropFilter = blurOff ? 'none' : 'blur(18px) saturate(140%)';
+      hud.style.backdropFilter = blurOff ? 'none' : 'blur(10px) saturate(125%)';
+      hud.style.webkitBackdropFilter = blurOff ? 'none' : 'blur(10px) saturate(125%)';
       const accent = isVol ? '#84cc16' : '#facc15';
       const pctEl = hud.querySelector('.rx-sh-pct');
       const fillEl = hud.querySelector('.rx-sh-fill');
