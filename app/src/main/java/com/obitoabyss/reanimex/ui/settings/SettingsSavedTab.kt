@@ -1230,7 +1230,7 @@ internal fun SettingsSavedTab(
         } else {
             val grouped = completedEpisodes.groupBy { it.title.ifBlank { it.slug } }
             grouped.forEach { (animeTitle, eps) ->
-                val isExpanded = expandedAnime.getOrPut(animeTitle) { true }
+                val isExpanded = expandedAnime.getOrPut(animeTitle) { false }
                 val groupBytes = eps.sumOf { it.totalBytes }
                 val posterUrl = eps.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
                 val langsLabel = eps.map { it.lang.uppercase() }.distinct().joinToString(" / ")

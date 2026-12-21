@@ -24,6 +24,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import java.net.URLEncoder
 import com.obitoabyss.reanimex.web.AniyomiExtensionManager
+import com.obitoabyss.reanimex.web.ExtensionResolvedEpisode
+import kotlinx.coroutines.CompletableDeferred
 import com.obitoabyss.reanimex.web.AniyomiExtensionUpdater
 import com.obitoabyss.reanimex.web.BatchDownloadItem
 import com.obitoabyss.reanimex.web.InstalledAniyomiExtension
@@ -765,6 +767,19 @@ class MainActivity : FragmentActivity() {
         )
     }
 
+    private data class PendingQualityFallbackPrompt(
+        val episodeKey: String,
+        val title: String,
+        val ep: String,
+        val requestedQuality: String,
+        val reason: String,
+        val options: List<ExtensionResolvedEpisode>,
+        val decision: CompletableDeferred<ExtensionResolvedEpisode?>
+    )
+
+    private val pendingQualityPromptState = mutableStateOf<PendingQualityFallbackPrompt?>(null)
+    @Volatile private var autoAcceptFallbackUntilMs: Long = 0L
+
     private fun startExtensionEpisodeDownload(
         episodeKey: String,
         slug: String,
@@ -829,18 +844,55 @@ class MainActivity : FragmentActivity() {
                 return@launch
             }
             var activeLease = lease
+            val requestedQualLabel = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
+            var userCancelledQualityPrompt = false
             val enqueuedRes = resolvedRes.fold(
                 onSuccess = { resolved ->
                     // Re-check ownership right before enqueueing
                     if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, activeLease.generation)) {
                         return@launch
                     }
+                    val chosenStream = if (
+                        !resolved.qualityFallbackReason.isNullOrBlank() &&
+                        resolved.availableQualityOptions.isNotEmpty() &&
+                        System.currentTimeMillis() >= autoAcceptFallbackUntilMs
+                    ) {
+                        val decision = CompletableDeferred<ExtensionResolvedEpisode?>()
+                        val prompt = PendingQualityFallbackPrompt(
+                            episodeKey = cleanKey,
+                            title = title,
+                            ep = ep,
+                            requestedQuality = requestedQualLabel,
+                            reason = resolved.qualityFallbackReason,
+                            options = resolved.availableQualityOptions,
+                            decision = decision
+                        )
+                        mainHandler.post { pendingQualityPromptState.value = prompt }
+                        try {
+                            decision.await()
+                        } finally {
+                            mainHandler.post {
+                                if (pendingQualityPromptState.value?.episodeKey == cleanKey) {
+                                    pendingQualityPromptState.value = null
+                                }
+                            }
+                        }
+                    } else {
+                        resolved
+                    }
+                    if (chosenStream == null) {
+                        userCancelledQualityPrompt = true
+                        return@fold Result.success(Unit)
+                    }
+                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, activeLease.generation)) {
+                        return@launch
+                    }
                     hlsPrefetchEngine.enqueueExtensionStream(
                         episodeKey = cleanKey,
-                        resolved = resolved,
+                        resolved = chosenStream,
                         title = title,
                         ep = ep,
-                        preferredQuality = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                        preferredQuality = chosenStream.resolution?.let { "${it}p" } ?: requestedQualLabel,
                         subsMode = subsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode,
                         generation = activeLease.generation,
                         onHlsResolved = {
@@ -865,6 +917,14 @@ class MainActivity : FragmentActivity() {
             val finalLease = activeLease
             mainHandler.post {
                 if (!downloadOwnershipRegistry.isLeaseActive(cleanKey, finalLease.generation)) return@post
+                if (userCancelledQualityPrompt) {
+                    downloadOwnershipRegistry.releaseIfGeneration(cleanKey, finalLease.generation)
+                    downloadQueueManager.cancelEpisode(cleanKey)
+                    hlsPrefetchEngine.offlineEngine.deletePartialDirectFile(cleanKey)
+                    pushDownloadsJsonAsync(force = true)
+                    mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 250L)
+                    return@post
+                }
                 if (downloadQueueManager.getItem(cleanKey)?.status != DownloadStatus.DOWNLOADING) return@post
                 if (enqueuedRes.isSuccess) {
                     pushDownloadsJsonAsync(force = true)
@@ -895,6 +955,7 @@ class MainActivity : FragmentActivity() {
         when (lease.owner) {
             DownloadOwner.EXTENSION_DIRECT -> {
                 val skipHlsRetry = reason.contains("[Stage: search]", ignoreCase = true) ||
+                    reason.contains("[Stage: ext_hls_timeout]", ignoreCase = true) ||
                     reason.contains("UnknownHostException", ignoreCase = true) ||
                     reason.contains("Unable to resolve host", ignoreCase = true)
                 if (skipHlsRetry) {
@@ -3877,6 +3938,155 @@ class MainActivity : FragmentActivity() {
                 },
                 onDismiss = { showOfflinePopup = false }
             )
+            }
+        }
+
+        val activeQualityPrompt = pendingQualityPromptState.value
+        if (activeQualityPrompt != null) {
+            var applyToBatch by remember(activeQualityPrompt.episodeKey) { mutableStateOf(false) }
+            val hasMoreQueued = downloadQueueManager.queueState.value.count { it.status == DownloadStatus.QUEUED } > 0
+            CompositionLocalProvider(
+                LocalBlurUiEnabled provides blurUiActive,
+                LocalSheetBackdropBitmap provides sheetBackdropBitmap
+            ) {
+                ReGlassDialog(
+                    onDismissRequest = {
+                        activeQualityPrompt.decision.complete(null)
+                        pendingQualityPromptState.value = null
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = null,
+                                tint = LimeAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${activeQualityPrompt.requestedQuality} Unavailable",
+                                    color = TextPrimary,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${activeQualityPrompt.title} · Ep ${activeQualityPrompt.ep}",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "${activeQualityPrompt.reason} Choose another available quality to continue:",
+                            color = TextMuted,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            activeQualityPrompt.options.forEach { opt ->
+                                val tag = buildString {
+                                    append(opt.resolution?.let { "${it}p" } ?: opt.quality.ifBlank { "Best" })
+                                    if (opt.streamType == com.obitoabyss.reanimex.web.ExtensionStreamType.DIRECT_FILE) {
+                                        append(" · Direct MKV")
+                                    } else {
+                                        append(" · HLS")
+                                    }
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (applyToBatch) {
+                                            autoAcceptFallbackUntilMs = System.currentTimeMillis() + 10 * 60_000L
+                                        }
+                                        activeQualityPrompt.decision.complete(opt)
+                                        pendingQualityPromptState.value = null
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = LimeAccent.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, LimeAccent.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            color = LimeAccent,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Download",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (hasMoreQueued) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { applyToBatch = !applyToBatch }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (applyToBatch) LimeAccent else Color.Transparent)
+                                        .border(1.5.dp, if (applyToBatch) LimeAccent else TextMuted, RoundedCornerShape(4.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (applyToBatch) {
+                                        Text("✓", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Text(
+                                    text = "Auto-use closest available for remaining queued episodes",
+                                    color = TextMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    activeQualityPrompt.decision.complete(null)
+                                    pendingQualityPromptState.value = null
+                                }
+                            ) {
+                                Text("Cancel", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
         }
 

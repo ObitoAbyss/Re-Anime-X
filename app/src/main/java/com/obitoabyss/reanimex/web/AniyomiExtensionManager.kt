@@ -23,9 +23,7 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -70,7 +68,9 @@ data class ExtensionResolvedEpisode(
     val bitrate: Int? = null,
     val mpvArgs: List<Pair<String, String>> = emptyList(),
     val ffmpegStreamArgs: List<Pair<String, String>> = emptyList(),
-    val ffmpegVideoArgs: List<Pair<String, String>> = emptyList()
+    val ffmpegVideoArgs: List<Pair<String, String>> = emptyList(),
+    val availableQualityOptions: List<ExtensionResolvedEpisode> = emptyList(),
+    val qualityFallbackReason: String? = null
 )
 
 private class ChildFirstPathClassLoader(
@@ -117,7 +117,7 @@ class AniyomiExtensionManager(
     private suspend fun probeHosterVideosWithWallTimeout(
         source: AnimeCatalogueSource,
         hoster: Hoster,
-        timeoutMs: Long = 12_000L
+        timeoutMs: Long = 15_000L
     ): HosterProbeResult {
         val pre = hoster.videoList?.takeIf { it.isNotEmpty() }
         if (pre != null) return HosterProbeResult(hoster, pre)
@@ -659,8 +659,13 @@ class AniyomiExtensionManager(
                         ?: AniyomiMatcherRules.extractResolutionHeight(v.videoTitle)
                         ?: extractHeightFromTitle(v.videoTitle).takeIf { it > 0 }
                 }
+                val isHardSubFn: (Hoster) -> Boolean = { h ->
+                    val hn = h.hosterName.lowercase()
+                    hn.contains("hard sub") || hn.contains("hardsub") || hn.contains("h-sub")
+                }
                 val isLangMatchFn: (Hoster) -> Boolean = { h ->
-                    if (wantDub) h.hosterName.contains("dub", ignoreCase = true)
+                    if (isHardSubFn(h)) false
+                    else if (wantDub) h.hosterName.contains("dub", ignoreCase = true)
                     else !h.hosterName.contains("dub", ignoreCase = true)
                 }
                 val isDirectFn: (Hoster) -> Boolean = { h ->
@@ -673,15 +678,17 @@ class AniyomiExtensionManager(
                     }
                 }
 
+                val preferHlsFirst = requestedHeight != null && requestedHeight < 1080
                 val matchingDirectHosters = orderedHosters.filter { isLangMatchFn(it) && isDirectFn(it) }
                 val matchingHlsHosters = orderedHosters.filter { isLangMatchFn(it) && !isDirectFn(it) }
-                val fallbackHosters = orderedHosters.filter { !isLangMatchFn(it) }
+                val fallbackSoftHosters = orderedHosters.filter { !isLangMatchFn(it) && !isHardSubFn(it) }
+                val hardSubHosters = orderedHosters.filter { isHardSubFn(it) }
 
-                // Phase 1: Try matching-language direct download hosters sequentially (instant for 1080p/Best)
-                if (!skipDirectHosters) {
-                    for (h in matchingDirectHosters) {
+                suspend fun tryDirectHosters(directList: List<Hoster>, allowHigherThanRequested: Boolean, fallbackReasonText: String? = null): ExtensionResolvedEpisode? {
+                    if (skipDirectHosters) return null
+                    for (h in directList) {
                         currentCoroutineContext().ensureActive()
-                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                        val probe = probeHosterVideosWithWallTimeout(source, h, 15_000L)
                         if (probe.error != null) {
                             lastStageError = probe.error
                             logger.log("EXT", probe.error, isError = true)
@@ -698,8 +705,7 @@ class AniyomiExtensionManager(
                             continue
                         }
                         val ddlHeight = heightFn(candidateDdl)
-                        // When user explicitly selects a lower target (<1080p), don't let a single-res 1080p/unlabeled Direct MKV override it; prefer multi-res HLS first
-                        if (requestedHeight != null && requestedHeight < 1080 && (ddlHeight == null || ddlHeight > requestedHeight)) {
+                        if (!allowHigherThanRequested && requestedHeight != null && requestedHeight < 1080 && (ddlHeight == null || ddlHeight > requestedHeight)) {
                             if (deferredDirectCandidate == null) deferredDirectCandidate = h.hosterName to candidateDdl
                             logger.log("EXT", "Deferring direct hoster '${h.hosterName}' (${ddlHeight?.let { "${it}p" } ?: "unlabeled"}) to honor preferred quality ${preferredQuality} via HLS")
                             continue
@@ -708,70 +714,71 @@ class AniyomiExtensionManager(
                         if (resolvedDdl.isSuccess) {
                             val v = resolvedDdl.getOrThrow()
                             logger.log("EXT", "Selected direct download hoster '${h.hosterName}' -> ${v.videoTitle}")
-                            return@runCatching buildResolvedEpisode(source, chosenExt.name, v, streamType = ExtensionStreamType.DIRECT_FILE)
+                            val built = buildResolvedEpisode(source, chosenExt.name, v, streamType = ExtensionStreamType.DIRECT_FILE)
+                            return if (fallbackReasonText != null && requestedHeight != null && (ddlHeight == null || ddlHeight != requestedHeight)) {
+                                built.copy(
+                                    availableQualityOptions = listOf(built),
+                                    qualityFallbackReason = fallbackReasonText
+                                )
+                            } else {
+                                built
+                            }
                         } else {
                             val err = resolvedDdl.exceptionOrNull()
                             lastStageError = "[Stage: resolveVideo(${h.hosterName})] ${err?.javaClass?.simpleName}: ${err?.message}"
                             logger.log("EXT", "$lastStageError — falling back to HLS", isError = true)
                         }
                     }
+                    return null
                 }
 
-                // Phase 2: Probe matching-language HLS hosters in parallel (batches of up to 3) with true 12s wall-clock timeout
-                for (batch in matchingHlsHosters.chunked(3)) {
+                // Phase 1: For 1080p/Best, try matching-language Direct hosters first (instant 1-2s MKV start).
+                // For <1080p (e.g. 480p/720p), skip Direct up front and go straight to matching-language HLS.
+                if (!preferHlsFirst) {
+                    tryDirectHosters(matchingDirectHosters, allowHigherThanRequested = false)?.let { return@runCatching it }
+                }
+
+                // Phase 2: Probe matching-language HLS hosters sequentially with a true 15s wall-clock timeout
+                // (Extensions like Re:ANIME are not thread-safe for concurrent getVideoList calls.)
+                var matchingHlsTimedOut = false
+                for (h in matchingHlsHosters) {
                     currentCoroutineContext().ensureActive()
-                    if (batch.size == 1) {
-                        val h = batch[0]
-                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
-                        if (probe.error != null) {
-                            lastStageError = probe.error
-                            logger.log("EXT", probe.error, isError = true)
-                        }
-                        if (probe.videos.isNotEmpty()) {
-                            probe.videos.forEach { hlsTaggedVideos.add(h.hosterName to it) }
-                            if (hasDesiredQualityIn(hlsTaggedVideos)) break
-                        }
-                    } else {
-                        val channel = Channel<HosterProbeResult>(Channel.UNLIMITED)
-                        val probeJobs = mutableListOf<Job>()
-                        try {
-                            for (h in batch) {
-                                probeJobs += probeScope.launch {
-                                    val res = probeHosterVideosWithWallTimeout(source, h, 12_000L)
-                                    channel.trySend(res)
-                                }
-                            }
-                            var gotDesired = false
-                            for (i in 0 until batch.size) {
-                                currentCoroutineContext().ensureActive()
-                                val probe = channel.receive()
-                                if (probe.error != null) {
-                                    lastStageError = probe.error
-                                    logger.log("EXT", probe.error, isError = true)
-                                }
-                                if (probe.videos.isNotEmpty()) {
-                                    probe.videos.forEach { hlsTaggedVideos.add(probe.hoster.hosterName to it) }
-                                    if (hasDesiredQualityIn(hlsTaggedVideos)) {
-                                        gotDesired = true
-                                        break
-                                    }
-                                }
-                            }
-                            if (gotDesired) break
-                        } finally {
-                            probeJobs.forEach { it.cancel() }
-                            channel.close()
-                        }
+                    val probe = probeHosterVideosWithWallTimeout(source, h, 15_000L)
+                    if (probe.timedOut) matchingHlsTimedOut = true
+                    if (probe.error != null) {
+                        lastStageError = probe.error
+                        logger.log("EXT", probe.error, isError = true)
+                    }
+                    if (probe.videos.isNotEmpty()) {
+                        probe.videos.forEach { hlsTaggedVideos.add(h.hosterName to it) }
+                        if (hasDesiredQualityIn(hlsTaggedVideos)) break
                     }
                 }
 
-                // Phase 3: Only if no matching-language HLS streams were found, probe fallback-language hosters sequentially
+                // Phase 2b: If user requested <1080p (e.g. 480p/720p) and all matching-language HLS hosters timed out,
+                // hand off directly to Built-in downloader instead of falsely claiming the quality is unavailable.
+                if (hlsTaggedVideos.isEmpty() && preferHlsFirst && matchingHlsTimedOut) {
+                    error("[Stage: ext_hls_timeout] Extension HLS hosters timed out for $preferredQuality")
+                }
+
+                // If matching-language HLS returned empty without timing out (genuinely no HLS), try matching-language Direct fallback
+                if (hlsTaggedVideos.isEmpty() && preferHlsFirst && matchingDirectHosters.isNotEmpty()) {
+                    logger.log("EXT", "Matching-language HLS unavailable for $preferredQuality; checking matching-language Direct fallback")
+                    tryDirectHosters(
+                        matchingDirectHosters,
+                        allowHigherThanRequested = true,
+                        fallbackReasonText = "$preferredQuality isn't available via HLS — Direct download is available instead."
+                    )?.let { return@runCatching it }
+                }
+
+                // Phase 3: Only if BOTH matching-language HLS and matching-language Direct failed, probe opposite-language soft hosters,
+                // then Hard Sub strictly as a last resort.
                 if (hlsTaggedVideos.isEmpty()) {
-                    for (h in fallbackHosters) {
+                    for (h in (fallbackSoftHosters + hardSubHosters)) {
                         currentCoroutineContext().ensureActive()
                         val isDirectHoster = isDirectFn(h)
                         if (isDirectHoster && skipDirectHosters) continue
-                        val probe = probeHosterVideosWithWallTimeout(source, h, 12_000L)
+                        val probe = probeHosterVideosWithWallTimeout(source, h, 15_000L)
                         if (probe.error != null) {
                             lastStageError = probe.error
                             logger.log("EXT", probe.error, isError = true)
@@ -903,7 +910,7 @@ class AniyomiExtensionManager(
                     )
                     val probeHoster = altHosters.firstOrNull()
                     if (probeHoster != null) {
-                        val extraVids = runCatching { probeHosterVideosWithWallTimeout(source, probeHoster, 12_000L).videos }.getOrNull().orEmpty()
+                        val extraVids = runCatching { probeHosterVideosWithWallTimeout(source, probeHoster, 15_000L).videos }.getOrNull().orEmpty()
                         if (extraVids.isNotEmpty()) {
                             altPool = extraVids
                             logger.log("EXT", "Lazy-probed alternate-language hoster '${probeHoster.hosterName}' (${extraVids.size} video(s))")
@@ -931,7 +938,31 @@ class AniyomiExtensionManager(
                 chosenUrl.startsWith(HttpServer.PLACEHOLDER_URL) ||
                 runCatching { MediaUrlValidator.isLocalExtensionProxy(java.net.URI(chosenUrl)) }.getOrDefault(false)
             val inferredType = if (isExplicitHlsEvidence) ExtensionStreamType.HLS else ExtensionStreamType.UNKNOWN
-            buildResolvedEpisode(source, chosenExt.name, chosenVideo, inferredType, altAudioUrl, altAudioLabel)
+            val primaryBuilt = buildResolvedEpisode(source, chosenExt.name, chosenVideo, inferredType, altAudioUrl, altAudioLabel)
+            val chosenHeight = chosenVideo.resolution?.takeIf { it > 0 }
+                ?: AniyomiMatcherRules.extractResolutionHeight(chosenVideo.videoTitle)
+                ?: extractHeightFromTitle(chosenVideo.videoTitle).takeIf { it > 0 }
+            if (requestedHeight != null && chosenHeight != null && chosenHeight != requestedHeight) {
+                val optionsByKey = linkedMapOf<String, ExtensionResolvedEpisode>()
+                val primaryKey = "${chosenHeight}p:${primaryBuilt.streamType.name}"
+                optionsByKey[primaryKey] = primaryBuilt
+                for (cand in serverOrderedPool) {
+                    if (optionsByKey.size >= 4) break
+                    val ch = cand.resolution?.takeIf { it > 0 }
+                        ?: AniyomiMatcherRules.extractResolutionHeight(cand.videoTitle)
+                        ?: extractHeightFromTitle(cand.videoTitle).takeIf { it > 0 }
+                    val key = "${ch?.let { "${it}p" } ?: cand.videoTitle.trim()}:${inferredType.name}"
+                    if (optionsByKey.containsKey(key)) continue
+                    val altRes = withTimeoutOrNull(5_000L) { resolveSingleVideoStrict(source, cand) }?.getOrNull() ?: continue
+                    optionsByKey[key] = buildResolvedEpisode(source, chosenExt.name, altRes, inferredType, altAudioUrl, altAudioLabel)
+                }
+                primaryBuilt.copy(
+                    availableQualityOptions = optionsByKey.values.toList(),
+                    qualityFallbackReason = "$preferredQuality isn't available for this episode."
+                )
+            } else {
+                primaryBuilt
+            }
         }
     }
 
