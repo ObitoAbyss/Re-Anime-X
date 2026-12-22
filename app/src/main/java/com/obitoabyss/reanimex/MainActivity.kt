@@ -24,6 +24,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import java.net.URLEncoder
 import com.obitoabyss.reanimex.web.AniyomiExtensionManager
+import com.obitoabyss.reanimex.web.ExtensionResolvedEpisode
+import kotlinx.coroutines.CompletableDeferred
 import com.obitoabyss.reanimex.web.AniyomiExtensionUpdater
 import com.obitoabyss.reanimex.web.BatchDownloadItem
 import com.obitoabyss.reanimex.web.InstalledAniyomiExtension
@@ -48,6 +50,7 @@ import com.obitoabyss.reanimex.ui.captureViewRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.captureWindowBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReConfirmDialog
 import com.obitoabyss.reanimex.ui.ReGlassDialog
+import com.obitoabyss.reanimex.ui.QualityUnavailableSheet
 import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReDivider
 import com.obitoabyss.reanimex.ui.ActiveMpvPipBridge
@@ -689,11 +692,19 @@ class MainActivity : FragmentActivity() {
     private var lastDownloadsPushMs: Long = 0L
 
     private fun pushDownloadsJsonAsync(force: Boolean = true) {
+        if (!force) {
+            val curUrl = activeUrlState.value
+            val needsLiveBadges = curUrl.contains("/watch/", ignoreCase = true) ||
+                curUrl.contains("/anime/", ignoreCase = true) ||
+                curUrl.contains("/watchlist", ignoreCase = true) ||
+                curUrl.contains(ReAnimeWebController.OFFLINE_LOCAL_HOST, ignoreCase = true)
+            if (!needsLiveBadges) return
+        }
         val now = System.currentTimeMillis()
-        if (!force && now - lastDownloadsPushMs < 700L) return
+        if (!force && now - lastDownloadsPushMs < 1500L) return
         lastDownloadsPushMs = now
         lifecycleScope.launch(Dispatchers.IO) {
-            val json = runCatching { hlsPrefetchEngine.exportDownloadsJson() }.getOrNull() ?: return@launch
+            val json = runCatching { hlsPrefetchEngine.exportDownloadsJson(refreshDiskStats = force) }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main) {
                 activeController?.pushDownloadsJson(json)
             }
@@ -701,6 +712,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun drainPersistentDownloadQueue() {
+        if (!hlsPrefetchEngine.offlineEngine.isReady()) {
+            lifecycleScope.launch {
+                hlsPrefetchEngine.offlineEngine.awaitReady()
+                mainHandler.post { drainPersistentDownloadQueue() }
+            }
+            return
+        }
         if (bgDownloadWebView != null || isAnyExtensionResolving()) return
         if (activeSettings.downloadWifiOnly && !isOnWifiNetwork()) {
             deferredByWifi = true
@@ -716,28 +734,58 @@ class MainActivity : FragmentActivity() {
         deferredByWifi = false
         queueDeferReasonState.value = null
         val next = downloadQueueManager.nextPendingItem() ?: return
+        if (hlsPrefetchEngine.offlineEngine.isEpisodePlayable(next.episodeKey)) {
+            downloadQueueManager.markStatus(next.episodeKey, DownloadStatus.COMPLETED)
+            pushDownloadsJsonAsync(force = true)
+            mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 150L)
+            return
+        }
         if (next.downloadAllAudioOverride != null || !next.defaultAudioLangOverride.isNullOrBlank()) {
             hlsPrefetchEngine.setEpisodeAudioOverrides(next.episodeKey, next.downloadAllAudioOverride, next.defaultAudioLangOverride)
         }
-        val effectiveLang = when (activeSettings.downloadLangPref) {
-            SitePrefs.DL_LANG_SUB -> "sub"
-            SitePrefs.DL_LANG_DUB -> "dub"
-            else -> next.lang
+        // Honor each episode's own locked lang, quality, method, and subs snapshot from enqueue time
+        // so changing settings for Ep 2 never corrupts Ep 1 when paused or restarted.
+        val effectiveLang = next.lang.ifBlank {
+            when (activeSettings.downloadLangPref) {
+                SitePrefs.DL_LANG_SUB -> "sub"
+                SitePrefs.DL_LANG_DUB -> "dub"
+                else -> "sub"
+            }
         }
+        val effectiveQuality = next.qualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
+        val effectiveMethod = next.downloadMethodOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadMethod
+        val effectiveSubs = next.downloadSubsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode
+        hlsPrefetchEngine.downloadSubsMode = effectiveSubs
         downloadQueueManager.markStatus(next.episodeKey, DownloadStatus.DOWNLOADING)
-        if (activeSettings.downloadMethod == SitePrefs.DOWNLOAD_METHOD_EXTENSION && installedExtensionsState.value.isNotEmpty()) {
+        if (effectiveMethod == SitePrefs.DOWNLOAD_METHOD_EXTENSION && installedExtensionsState.value.isNotEmpty()) {
             startExtensionEpisodeDownload(
                 next.episodeKey, next.slug, next.title, next.ep,
                 effectiveLang, next.server, next.watchUrl, next.posterUrl,
-                seasonHint = next.seasonHint
+                seasonHint = next.seasonHint,
+                preferredQualityOverride = effectiveQuality,
+                subsModeOverride = effectiveSubs
             )
             return
         }
         startBackgroundEpisodeDownload(
             next.episodeKey, next.slug, next.title, next.ep,
-            effectiveLang, next.server, next.watchUrl, next.posterUrl
+            effectiveLang, next.server, next.watchUrl, next.posterUrl,
+            forcedQuality = effectiveQuality
         )
     }
+
+    private data class PendingQualityFallbackPrompt(
+        val episodeKey: String,
+        val title: String,
+        val ep: String,
+        val requestedQuality: String,
+        val reason: String,
+        val options: List<ExtensionResolvedEpisode>,
+        val decision: CompletableDeferred<ExtensionResolvedEpisode?>
+    )
+
+    private val pendingQualityPromptState = mutableStateOf<PendingQualityFallbackPrompt?>(null)
+    @Volatile private var autoAcceptFallbackUntilMs: Long = 0L
 
     private fun startExtensionEpisodeDownload(
         episodeKey: String,
@@ -750,7 +798,9 @@ class MainActivity : FragmentActivity() {
         posterUrl: String,
         existingLease: OwnershipLease? = null,
         skipDirectHosters: Boolean = false,
-        seasonHint: String? = null
+        seasonHint: String? = null,
+        preferredQualityOverride: String? = null,
+        subsModeOverride: String? = null
     ) {
         val cleanKey = episodeKey.trim()
         // Exclusive atomic claim BEFORE registering/pinning so competing pipelines cannot silently overwrite ownership
@@ -787,8 +837,8 @@ class MainActivity : FragmentActivity() {
                 epNumStr = ep,
                 lang = lang,
                 preferredServer = server,
-                preferredQuality = activeSettings.downloadQuality,
-                wantAllAudio = activeSettings.downloadAllAudio,
+                preferredQuality = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                wantAllAudio = hlsPrefetchEngine.effectiveDownloadAllAudio(cleanKey),
                 skipDirectHosters = skipDirectHosters,
                 seasonHint = seasonHint
             )
@@ -800,33 +850,97 @@ class MainActivity : FragmentActivity() {
                 debugLogger.log("EXT", "Discarded resolved stream for $cleanKey (cancelled/paused during resolution)")
                 return@launch
             }
+            var activeLease = lease
+            val requestedQualLabel = preferredQualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
+            var userCancelledQualityPrompt = false
             val enqueuedRes = resolvedRes.fold(
                 onSuccess = { resolved ->
                     // Re-check ownership right before enqueueing
-                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, lease.generation)) {
+                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, activeLease.generation)) {
+                        return@launch
+                    }
+                    val chosenStream = if (
+                        !resolved.qualityFallbackReason.isNullOrBlank() &&
+                        resolved.availableQualityOptions.isNotEmpty() &&
+                        System.currentTimeMillis() >= autoAcceptFallbackUntilMs
+                    ) {
+                        val decision = CompletableDeferred<ExtensionResolvedEpisode?>()
+                        val prompt = PendingQualityFallbackPrompt(
+                            episodeKey = cleanKey,
+                            title = title,
+                            ep = ep,
+                            requestedQuality = requestedQualLabel,
+                            reason = resolved.qualityFallbackReason,
+                            options = resolved.availableQualityOptions,
+                            decision = decision
+                        )
+                        debugLogger.log("EXT", "Opening quality picker for $cleanKey (want=$requestedQualLabel, options=${resolved.availableQualityOptions.size})")
+                        mainHandler.post { pendingQualityPromptState.value = prompt }
+                        try {
+                            decision.await()
+                        } finally {
+                            mainHandler.post {
+                                if (pendingQualityPromptState.value?.episodeKey == cleanKey) {
+                                    pendingQualityPromptState.value = null
+                                }
+                            }
+                        }
+                    } else {
+                        resolved
+                    }
+                    if (chosenStream == null) {
+                        userCancelledQualityPrompt = true
+                        return@fold Result.success(Unit)
+                    }
+                    if (!coroutineContext.isActive || !downloadOwnershipRegistry.isLeaseActive(cleanKey, activeLease.generation)) {
                         return@launch
                     }
                     hlsPrefetchEngine.enqueueExtensionStream(
                         episodeKey = cleanKey,
-                        resolved = resolved,
+                        resolved = chosenStream,
                         title = title,
                         ep = ep,
-                        preferredQuality = activeSettings.downloadQuality,
-                        subsMode = activeSettings.downloadSubsMode,
-                        generation = lease.generation
+                        preferredQuality = chosenStream.resolution?.let { "${it}p" } ?: requestedQualLabel,
+                        subsMode = subsModeOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadSubsMode,
+                        generation = activeLease.generation,
+                        onHlsResolved = {
+                            val promoted = downloadOwnershipRegistry.transition(
+                                cleanKey,
+                                activeLease.generation,
+                                DownloadOwner.EXTENSION_DIRECT,
+                                DownloadOwner.EXTENSION_HLS
+                            )
+                            if (promoted != null) {
+                                activeLease = promoted
+                                hlsPrefetchEngine.offlineEngine.setEpisodeGeneration(cleanKey, promoted.generation)
+                                promoted.generation
+                            } else {
+                                activeLease.generation
+                            }
+                        }
                     )
                 },
                 onFailure = { Result.failure(it) }
             )
+            val finalLease = activeLease
             mainHandler.post {
-                if (!downloadOwnershipRegistry.isLeaseActive(cleanKey, lease.generation)) return@post
+                if (!downloadOwnershipRegistry.isLeaseActive(cleanKey, finalLease.generation)) return@post
+                if (userCancelledQualityPrompt) {
+                    downloadOwnershipRegistry.releaseIfGeneration(cleanKey, finalLease.generation)
+                    downloadQueueManager.cancelEpisode(cleanKey)
+                    hlsPrefetchEngine.offlineEngine.deletePartialDirectFile(cleanKey)
+                    pushDownloadsJsonAsync(force = true)
+                    mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 250L)
+                    return@post
+                }
                 if (downloadQueueManager.getItem(cleanKey)?.status != DownloadStatus.DOWNLOADING) return@post
                 if (enqueuedRes.isSuccess) {
                     pushDownloadsJsonAsync(force = true)
                     mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 350L)
                 } else {
                     val reason = enqueuedRes.exceptionOrNull()?.message ?: "Extension resolution failed"
-                    handleExtensionStageFailure(cleanKey, lease, reason)
+                    debugLogger.log("EXT", "Extension enqueue/resolve failed for $cleanKey (${finalLease.owner}): $reason", isError = true)
+                    handleExtensionStageFailure(cleanKey, finalLease, reason)
                 }
             }
         }
@@ -848,6 +962,24 @@ class MainActivity : FragmentActivity() {
         }
         when (lease.owner) {
             DownloadOwner.EXTENSION_DIRECT -> {
+                val skipHlsRetry = reason.contains("[Stage: search]", ignoreCase = true) ||
+                    reason.contains("[Stage: ext_hls_timeout]", ignoreCase = true) ||
+                    reason.contains("UnknownHostException", ignoreCase = true) ||
+                    reason.contains("Unable to resolve host", ignoreCase = true)
+                if (skipHlsRetry) {
+                    val nextLease = downloadOwnershipRegistry.transition(
+                        cleanKey, lease.generation, DownloadOwner.EXTENSION_DIRECT, DownloadOwner.BUILTIN, "Direct: $reason"
+                    ) ?: return
+                    debugLogger.log("EXT", "Extension search failed for Ep ${qItem.ep} ($reason) — falling back straight to Built-in downloader", isError = true)
+                    hlsPrefetchEngine.offlineEngine.deletePartialDirectFile(cleanKey)
+                    startBackgroundEpisodeDownload(
+                        cleanKey, qItem.slug, qItem.title, qItem.ep,
+                        effectiveLang, qItem.server, qItem.watchUrl, qItem.posterUrl,
+                        existingLease = nextLease,
+                        forcedQuality = qItem.qualityOverride ?: activeSettings.downloadQuality
+                    )
+                    return
+                }
                 val nextLease = downloadOwnershipRegistry.transition(
                     cleanKey, lease.generation, DownloadOwner.EXTENSION_DIRECT, DownloadOwner.EXTENSION_HLS, "Direct: $reason"
                 ) ?: return
@@ -881,7 +1013,8 @@ class MainActivity : FragmentActivity() {
                 startBackgroundEpisodeDownload(
                     cleanKey, qItem.slug, qItem.title, qItem.ep,
                     effectiveLang, qItem.server, qItem.watchUrl, qItem.posterUrl,
-                    existingLease = nextLease
+                    existingLease = nextLease,
+                    forcedQuality = qItem.qualityOverride ?: activeSettings.downloadQuality
                 )
             }
             else -> {
@@ -923,7 +1056,10 @@ class MainActivity : FragmentActivity() {
                 posterUrl = item.posterUrl,
                 seasonHint = item.seasonHint,
                 downloadAllAudioOverride = item.downloadAllAudioOverride,
-                defaultAudioLangOverride = item.defaultAudioLangOverride
+                defaultAudioLangOverride = item.defaultAudioLangOverride,
+                qualityOverride = item.qualityOverride?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality,
+                downloadMethodOverride = activeSettings.downloadMethod,
+                downloadSubsModeOverride = activeSettings.downloadSubsMode
             )
         }
         downloadQueueManager.enqueueAll(queued)
@@ -940,7 +1076,8 @@ class MainActivity : FragmentActivity() {
         server: String,
         watchUrl: String,
         posterUrl: String,
-        existingLease: OwnershipLease? = null
+        existingLease: OwnershipLease? = null,
+        forcedQuality: String? = null
     ) {
         // Validate container BEFORE acquiring ownership so we never leak an active lease on early return
         val container = webViewContainer
@@ -990,9 +1127,11 @@ class MainActivity : FragmentActivity() {
             alpha = 0.01f
             visibility = View.VISIBLE
         }
+        val lockedQuality = forcedQuality?.takeIf { it.isNotBlank() } ?: activeSettings.downloadQuality
         val bgSettings = activeSettings.copy(
             hlsPrefetchEnabled = true,
-            hlsPreloadMode = SitePrefs.PRELOAD_FULL
+            hlsPreloadMode = SitePrefs.PRELOAD_FULL,
+            downloadQuality = lockedQuality
         )
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
             runCatching { WebViewCompat.setAudioMuted(bgWv, true) }
@@ -1015,7 +1154,8 @@ class MainActivity : FragmentActivity() {
             },
             isBackgroundDownloadOnly = true,
             forcedEpisodeKey = episodeKey,
-            forcedGeneration = myGen
+            forcedGeneration = myGen,
+            forcedQuality = lockedQuality
         )
         bgCtrl.configure(bgWv, bgSettings)
         container.addView(bgWv)
@@ -1025,7 +1165,7 @@ class MainActivity : FragmentActivity() {
         val barrier = CaptureBarrierSession(
             episodeKey = episodeKey,
             generation = myGen,
-            downloadAllAudio = activeSettings.downloadAllAudio
+            downloadAllAudio = hlsPrefetchEngine.effectiveDownloadAllAudio(episodeKey)
         )
         activeCaptureBarrier = barrier
         val startedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -1634,12 +1774,16 @@ class MainActivity : FragmentActivity() {
                 mainHandler.postDelayed({ if (isAppLockedState.value) triggerBiometricUnlock() }, 220L)
             }
         }
-        // Auto-resume interrupted DOWNLOADING episodes from prior session if allowed
-        mainHandler.postDelayed({
-            if (!bootSettings.downloadWifiOnly || isOnWifiNetwork()) {
-                drainPersistentDownloadQueue()
+        // Auto-resume interrupted DOWNLOADING episodes from prior session after offline index loads
+        lifecycleScope.launch {
+            hlsPrefetchEngine.offlineEngine.awaitReady()
+            kotlinx.coroutines.delay(600L)
+            mainHandler.post {
+                if (!bootSettings.downloadWifiOnly || isOnWifiNetwork()) {
+                    drainPersistentDownloadQueue()
+                }
             }
-        }, 2_200L)
+        }
 
         DownloadForegroundService.onPauseToggleRequested = {
             mainHandler.post {
@@ -1783,7 +1927,10 @@ class MainActivity : FragmentActivity() {
             addAction(ACTION_PIP_SKIP85)
         }
         hlsPrefetchEngine.onEpisodeProgressChanged = { epKey, ratio ->
-            if (epKey == hlsPrefetchEngine.activeEpisodeKey) {
+            val cleanEp = epKey.trim()
+            val matchesActive = cleanEp.equals(hlsPrefetchEngine.activeEpisodeKey.trim(), ignoreCase = true) ||
+                cleanEp.equals(hlsPrefetchEngine.activeBufferEpisodeKey.trim(), ignoreCase = true)
+            if (cleanEp.isNotBlank() && matchesActive) {
                 activeController?.dispatchCacheProgress(ratio)
             }
         }
@@ -1822,7 +1969,7 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) {
             hlsPrefetchEngine.offlineEpisodesFlow.collect { list ->
                 if (list.isNotEmpty() || episodeDownloads.isNotEmpty()) {
-                    episodeDownloads = withContext(Dispatchers.IO) { hlsPrefetchEngine.getEpisodeDownloads() }
+                    episodeDownloads = withContext(Dispatchers.IO) { hlsPrefetchEngine.getEpisodeDownloads(refreshDiskStats = false) }
                 }
             }
         }
@@ -1990,9 +2137,6 @@ class MainActivity : FragmentActivity() {
         var installingExtensionProgress by remember { mutableStateOf(0f) }
         var showDiscordRpcSettings by remember { mutableStateOf(false) }
         var showDiscordLoginDialog by remember { mutableStateOf(false) }
-        val discordRpcState by discordRpcManager.connectionState.collectAsState()
-        val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
-        val activeRpcPlayback by discordRpcManager.activePlayback.collectAsState()
         val isFullscreenVideo by isFullscreenState
         val isInPipMode by isInPipModeState
         val canGoBack by canGoBackState
@@ -3135,6 +3279,9 @@ class MainActivity : FragmentActivity() {
                 LocalSheetBackdropBitmap provides sheetBackdropBitmap
             ) {
             Box(modifier = Modifier.fillMaxSize().zIndex(UiLayer.SHEETS + 1f)) {
+                val discordRpcState by discordRpcManager.connectionState.collectAsState()
+                val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
+                val activeRpcPlayback by discordRpcManager.activePlayback.collectAsState()
                 DiscordRpcSettingsSheet(
                     config = settings.discordRpc,
                     connectionState = discordRpcState,
@@ -3197,6 +3344,8 @@ class MainActivity : FragmentActivity() {
             Box(modifier = Modifier.fillMaxSize().zIndex(UiLayer.SHEETS)) {
             val sheetDownloadQueue by downloadQueueManager.queueState.collectAsState()
             val sheetQueuePaused by downloadQueueManager.isQueuePaused.collectAsState()
+            val discordRpcState by discordRpcManager.connectionState.collectAsState()
+            val discordRpcStatusText by discordRpcManager.statusDetail.collectAsState()
             SettingsSheet(
                 state = SettingsUiState(
                     settings = settings,
@@ -3797,6 +3946,37 @@ class MainActivity : FragmentActivity() {
                 },
                 onDismiss = { showOfflinePopup = false }
             )
+            }
+        }
+
+        val activeQualityPrompt = pendingQualityPromptState.value
+        if (activeQualityPrompt != null) {
+            val hasMoreQueued = downloadQueueManager.queueState.value.count { it.status == DownloadStatus.QUEUED } > 0
+            val navBarBottomDp = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
+            CompositionLocalProvider(
+                LocalBlurUiEnabled provides blurUiActive,
+                LocalSheetBackdropBitmap provides sheetBackdropBitmap
+            ) {
+                QualityUnavailableSheet(
+                    episodeKey = activeQualityPrompt.episodeKey,
+                    title = activeQualityPrompt.title,
+                    ep = activeQualityPrompt.ep,
+                    requestedQuality = activeQualityPrompt.requestedQuality,
+                    options = activeQualityPrompt.options,
+                    hasMoreQueued = hasMoreQueued,
+                    bottomInsetDp = navBarBottomDp,
+                    onSelect = { opt, applyToBatch ->
+                        if (applyToBatch) {
+                            autoAcceptFallbackUntilMs = System.currentTimeMillis() + 10 * 60_000L
+                        }
+                        activeQualityPrompt.decision.complete(opt)
+                        pendingQualityPromptState.value = null
+                    },
+                    onDismiss = {
+                        activeQualityPrompt.decision.complete(null)
+                        pendingQualityPromptState.value = null
+                    }
+                )
             }
         }
 

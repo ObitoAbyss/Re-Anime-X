@@ -8,7 +8,6 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -24,7 +23,8 @@ data class DebugLogEntry(
 
 class DebugLogger(context: Context? = null) {
     private val appContext: Context? = context?.applicationContext
-    private val entries = CopyOnWriteArrayList<DebugLogEntry>()
+    private val entriesLock = Any()
+    private val entries = ArrayDeque<DebugLogEntry>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val logDir: File? = appContext?.let { File(it.filesDir, "logs").apply { mkdirs() } }
     private val logFile: File? = logDir?.let { File(it, LOG_FILE_NAME) }
@@ -88,40 +88,42 @@ class DebugLogger(context: Context? = null) {
         val cleanMsg = redactSecrets(message.replace('\r', ' ').replace('\n', ' ')).take(maxLen)
         val threadName = if (fullDebugMode) Thread.currentThread().name.take(24) else ""
 
-        // Coalesce consecutive identical messages to prevent ring-buffer flooding
-        val lastIdx = entries.size - 1
-        if (lastIdx >= 0) {
-            val last = entries[lastIdx]
-            if (last.tag == tag && last.level == level && last.message == cleanMsg) {
-                val updated = last.copy(timestamp = ts, repeatCount = last.repeatCount + 1)
-                entries[lastIdx] = updated
+        var entryToWrite: DebugLogEntry? = null
+        synchronized(entriesLock) {
+            // Coalesce consecutive identical messages atomically to prevent ring-buffer flooding
+            val last = entries.lastOrNull()
+            if (last != null && last.tag == tag && last.level == level && last.message == cleanMsg) {
+                entries.removeLast()
+                entries.addLast(last.copy(timestamp = ts, repeatCount = last.repeatCount + 1))
                 return
             }
-        }
 
-        val entry = DebugLogEntry(
-            timestamp = ts,
-            tag = tag,
-            message = cleanMsg,
-            isError = isError,
-            level = level,
-            thread = threadName,
-            repeatCount = 1
-        )
-        entries.add(entry)
-        val cap = if (fullDebugMode) MAX_ENTRIES_FULL else MAX_ENTRIES_NORMAL
-        while (entries.size > cap) {
-            entries.removeAt(0)
+            val entry = DebugLogEntry(
+                timestamp = ts,
+                tag = tag,
+                message = cleanMsg,
+                isError = isError,
+                level = level,
+                thread = threadName,
+                repeatCount = 1
+            )
+            entries.addLast(entry)
+            val cap = if (fullDebugMode) MAX_ENTRIES_FULL else MAX_ENTRIES_NORMAL
+            while (entries.size > cap) {
+                entries.removeFirst()
+            }
+            entryToWrite = entry
         }
-        ioExecutor.execute { appendToDisk(entry) }
+        entryToWrite?.let { item -> ioExecutor.execute { appendToDisk(item) } }
     }
 
-    fun getEntries(): List<DebugLogEntry> = entries.toList()
+    fun getEntries(): List<DebugLogEntry> = synchronized(entriesLock) { entries.toList() }
 
     fun exportText(): String {
+        val snapshot = getEntries()
         val sb = StringBuilder()
         sb.appendLine(
-            "=== Re:anime X Debug Log (FullDebug=${fullDebugMode}, Entries=${entries.size}, " +
+            "=== Re:anime X Debug Log (FullDebug=${fullDebugMode}, Entries=${snapshot.size}, " +
                 "HLS Playlists=${hlsPlaylists.get()}, Prefetched=${hlsPrefetched.get()}, CacheHits=${hlsHits.get()}) ==="
         )
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
@@ -141,10 +143,10 @@ class DebugLogger(context: Context? = null) {
         }
 
         sb.appendLine("--- Log Timeline ---")
-        if (entries.isEmpty()) {
+        if (snapshot.isEmpty()) {
             sb.append("(No logs recorded yet)")
         } else {
-            entries.forEach { e ->
+            snapshot.forEach { e ->
                 val thr = if (e.thread.isNotBlank()) " [${e.thread}]" else ""
                 val rep = if (e.repeatCount > 1) " (×${e.repeatCount})" else ""
                 sb.appendLine("[${e.timestamp}] [${e.level}/${e.tag}]$thr ${e.message}$rep")
@@ -165,7 +167,7 @@ class DebugLogger(context: Context? = null) {
     }
 
     fun clear() {
-        entries.clear()
+        synchronized(entriesLock) { entries.clear() }
         hlsHits.set(0)
         hlsPlaylists.set(0)
         hlsPrefetched.set(0)
@@ -211,9 +213,15 @@ class DebugLogger(context: Context? = null) {
                 }
             }
             if (loaded.isNotEmpty()) {
-                entries.addAll(0, loaded)
-                while (entries.size > cap) {
-                    entries.removeAt(0)
+                synchronized(entriesLock) {
+                    val merged = ArrayDeque<DebugLogEntry>(loaded.size + entries.size)
+                    loaded.forEach { merged.addLast(it) }
+                    entries.forEach { merged.addLast(it) }
+                    while (merged.size > cap) {
+                        merged.removeFirst()
+                    }
+                    entries.clear()
+                    merged.forEach { entries.addLast(it) }
                 }
             }
         }
@@ -230,7 +238,8 @@ class DebugLogger(context: Context? = null) {
                     runCatching { f.renameTo(prev) }
                 }
                 val cap = if (fullDebugMode) MAX_ENTRIES_FULL else MAX_ENTRIES_NORMAL
-                val trimmed = entries.takeLast(cap).joinToString("\n") { item ->
+                val snapshot = synchronized(entriesLock) { entries.takeLast(cap) }
+                val trimmed = snapshot.joinToString("\n") { item ->
                     "${item.timestamp}\t${item.level}\t${item.tag}\t${item.thread}\t${item.message}"
                 } + "\n"
                 f.writeText(trimmed)

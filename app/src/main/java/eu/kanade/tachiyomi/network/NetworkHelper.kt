@@ -2,10 +2,16 @@ package eu.kanade.tachiyomi.network
 
 import android.content.Context
 import android.webkit.CookieManager
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class AndroidCookieJar : CookieJar {
@@ -24,6 +30,35 @@ class AndroidCookieJar : CookieJar {
     }
 }
 
+private class CachingDns(
+    private val ttlMs: Long = 60_000L,
+    private val staleFallbackMs: Long = 300_000L
+) : Dns {
+    private data class Entry(val addresses: List<InetAddress>, val cachedAtMs: Long)
+    private val cache = ConcurrentHashMap<String, Entry>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val now = System.currentTimeMillis()
+        val cached = cache[hostname]
+        if (cached != null && (now - cached.cachedAtMs) < ttlMs) {
+            return cached.addresses
+        }
+        return try {
+            val fresh = Dns.SYSTEM.lookup(hostname)
+            if (fresh.isNotEmpty()) {
+                cache[hostname] = Entry(fresh, now)
+            }
+            fresh
+        } catch (e: UnknownHostException) {
+            if (cached != null && (now - cached.cachedAtMs) < staleFallbackMs) {
+                cached.addresses
+            } else {
+                throw e
+            }
+        }
+    }
+}
+
 open class NetworkHelper(
     val context: Context,
     val verboseLogging: Boolean = false
@@ -32,9 +67,15 @@ open class NetworkHelper(
 
     open val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(2, TimeUnit.MINUTES)
+        .dns(CachingDns())
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 32
+        })
+        .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()

@@ -20,6 +20,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.URI
@@ -48,13 +49,22 @@ import kotlin.random.Random
 object MediaHttpClient {
 
     const val MAX_REDIRECTS = 5
+    internal const val MIN_RESUME_SEGMENT_BYTES = 256L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000L
     private const val READ_TIMEOUT_MS = 20_000L
     private const val WRITE_TIMEOUT_MS = 15_000L
     private const val MAX_RETRY_AFTER_MS = 10_000L
 
+    private const val DNS_CACHE_TTL_MS = 60_000L
+
     internal fun createValidatedDns(delegate: Dns = Dns.SYSTEM): Dns = object : Dns {
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
         override fun lookup(hostname: String): List<InetAddress> {
+            val now = System.currentTimeMillis()
+            val hit = cache[hostname]
+            if (hit != null && (now - hit.first) < DNS_CACHE_TTL_MS) {
+                return hit.second
+            }
             val addrs = delegate.lookup(hostname)
             if (addrs.isEmpty()) throw UnknownHostException("Empty DNS result for $hostname")
             for (addr in addrs) {
@@ -62,13 +72,14 @@ object MediaHttpClient {
                     throw UnknownHostException("DNS resolved to restricted IP for $hostname")
                 }
             }
+            cache[hostname] = now to addrs
             return addrs
         }
     }
 
     private val sharedClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .protocols(listOf(Protocol.HTTP_1_1))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
@@ -85,6 +96,31 @@ object MediaHttpClient {
 
     private val strictDnsClient: OkHttpClient by lazy {
         sharedClient.newBuilder()
+            .dns(createValidatedDns(Dns.SYSTEM))
+            .build()
+    }
+
+    // Multi-lane HTTP/1.1 pool for binary HLS segments: prevents a single dropped cellular packet
+    // from triggering HTTP/2 TCP head-of-line blocking across all parallel workers.
+    private val binaryMediaClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 32
+            })
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val strictBinaryMediaClient: OkHttpClient by lazy {
+        binaryMediaClient.newBuilder()
             .dns(createValidatedDns(Dns.SYSTEM))
             .build()
     }
@@ -159,10 +195,17 @@ object MediaHttpClient {
     ): FetchResult {
         val totalAttempts = maxRetries.coerceAtLeast(1)
         var lastResult: FetchResult = FetchResult.IoError("No attempts executed")
+        var supportsRangeResume = req.byteRangeStart == null && req.byteRangeEnd == null
 
         for (attempt in 0 until totalAttempts) {
             currentCoroutineContext().ensureActive()
-            val res = fetchToFileOnce(req, dest, maxBytes)
+            val resumeLen = if (supportsRangeResume && dest.exists() && dest.length() >= MIN_RESUME_SEGMENT_BYTES) {
+                dest.length()
+            } else {
+                0L
+            }
+            val attemptReq = if (resumeLen > 0L) req.copy(byteRangeStart = resumeLen) else req
+            val res = fetchToFileOnce(attemptReq, dest, maxBytes)
             when (res) {
                 is FetchResult.Success -> return res
                 is FetchResult.ValidationError -> {
@@ -170,15 +213,29 @@ object MediaHttpClient {
                     return res
                 }
                 is FetchResult.HttpError -> {
-                    runCatching { dest.delete() }
+                    val wasOptimisticResume416 = res.statusCode == 416 && attemptReq.byteRangeStart != null && req.byteRangeStart == null
+                    if (wasOptimisticResume416) {
+                        supportsRangeResume = false
+                        runCatching { dest.delete() }
+                        if (attempt < totalAttempts - 1) {
+                            lastResult = res
+                            continue
+                        }
+                    }
+                    if (res.isPermanent || attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                        runCatching { dest.delete() }
+                    }
                     if (res.isPermanent || attempt == totalAttempts - 1) return res
                     val waitMs = res.retryAfterMs?.coerceIn(250L, MAX_RETRY_AFTER_MS)
-                        ?: backoffDelayMs(attempt)
+                        ?: if (res.statusCode == 429) rateLimitBackoffDelayMs(attempt)
+                        else backoffDelayMs(attempt)
                     delay(waitMs)
                     lastResult = res
                 }
                 is FetchResult.IoError -> {
-                    runCatching { dest.delete() }
+                    if (attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                        runCatching { dest.delete() }
+                    }
                     if (attempt == totalAttempts - 1) return res
                     delay(backoffDelayMs(attempt))
                     lastResult = res
@@ -280,31 +337,53 @@ object MediaHttpClient {
         url: String,
         headers: Map<String, String> = emptyMap(),
         maxBytes: Long = 4L * 1024L * 1024L,
-        allowLocalTest: Boolean = false
+        allowLocalTest: Boolean = false,
+        maxRetries: Int = 3
     ): Result<String> {
-        return runCatching {
+        val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest)
+            .getOrElse { return Result.failure(it) }
+        val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
+        var lastError: Throwable? = null
+        val attempts = maxRetries.coerceAtLeast(1)
+        for (attempt in 1..attempts) {
             currentCoroutineContext().ensureActive()
-            val initialUri = MediaUrlValidator.validate(url, allowLocalTest = allowLocalTest).getOrThrow()
-            val req = HttpRequest(url = initialUri.toString(), headers = headers, isBinaryMedia = false, allowLocalTest = allowLocalTest)
-            openFollowingRedirects(req, initialUri) { resp, _ ->
-                val code = resp.code
-                if (code !in 200..299) throw IllegalStateException("HTTP $code")
-                val body = resp.body ?: return@openFollowingRedirects ""
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0L
-                body.byteStream().use { inp ->
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > maxBytes) throw IllegalArgumentException("Text response exceeded $maxBytes bytes")
-                        out.write(buf, 0, n)
+            var httpStatusCode: Int? = null
+            val attemptRes = runCatching {
+                openFollowingRedirects(req, initialUri) { resp, _ ->
+                    val code = resp.code
+                    if (code !in 200..299) {
+                        httpStatusCode = code
+                        throw IllegalStateException("HTTP $code")
                     }
+                    val body = resp.body ?: return@openFollowingRedirects ""
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    body.byteStream().use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) throw IllegalArgumentException("Text response exceeded $maxBytes bytes")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    out.toString(Charsets.UTF_8.name())
                 }
-                out.toString(Charsets.UTF_8.name())
             }
+            if (attemptRes.isSuccess) return attemptRes
+            val err = attemptRes.exceptionOrNull()
+            if (err is CancellationException) throw err
+            lastError = err
+            val retryableHttp = httpStatusCode != null && (httpStatusCode == 429 || httpStatusCode in 500..599)
+            val retryableIo = httpStatusCode == null && (err is IOException)
+            if (attempt < attempts && (retryableHttp || retryableIo)) {
+                delay(backoffDelayMs(attempt))
+                continue
+            }
+            return Result.failure(err ?: IllegalStateException("Text fetch failed"))
         }
+        return Result.failure(lastError ?: IllegalStateException("Text fetch failed"))
     }
 
     private suspend fun fetchToFileOnce(
@@ -335,7 +414,9 @@ object MediaHttpClient {
             runCatching { dest.delete() }
             FetchResult.ValidationError(ve.message ?: "Redirect validation failed")
         } catch (t: Throwable) {
-            runCatching { dest.delete() }
+            if (req.byteRangeEnd != null || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                runCatching { dest.delete() }
+            }
             FetchResult.IoError(t.message ?: t.javaClass.simpleName, t)
         }
     }
@@ -364,6 +445,7 @@ object MediaHttpClient {
 
         val body = resp.body ?: return FetchResult.ValidationError("Empty 0-byte response body")
         val hasRange = req.byteRangeStart != null && req.byteRangeEnd != null
+        val isOpenResume = req.byteRangeStart != null && req.byteRangeStart > 0L && req.byteRangeEnd == null
         val expectedRangeLen = if (hasRange) (req.byteRangeEnd!! - req.byteRangeStart!! + 1L) else -1L
         if (hasRange && (req.byteRangeStart!! < 0L || req.byteRangeEnd!! < req.byteRangeStart!!)) {
             return FetchResult.ValidationError("Invalid byte range: ${req.byteRangeStart}..${req.byteRangeEnd}")
@@ -373,6 +455,37 @@ object MediaHttpClient {
         }
 
         dest.parentFile?.mkdirs()
+
+        if (isOpenResume) {
+            val resumeOffset = req.byteRangeStart!!
+            if (code == 206) {
+                val cr = resp.header("Content-Range")
+                val parsed = parseAndValidateResumeContentRange(cr, resumeOffset)
+                    ?: return FetchResult.ValidationError("Mismatched resume Content-Range: $cr")
+                val declaredPartLen = body.contentLength()
+                val expectedTotal = parsed.total
+                val written = copyStreamChecked(
+                    input = body.byteStream(),
+                    dest = dest,
+                    expectedContentLength = declaredPartLen,
+                    maxBytes = maxBytes,
+                    expectedExactLen = if (declaredPartLen > 0L) declaredPartLen else -1L,
+                    onBytesRead = req.onBytesRead,
+                    append = true
+                )
+                if (written < 0L) {
+                    return FetchResult.IoError("Truncated or oversized 206 resume response")
+                }
+                val finalLen = dest.length()
+                if (expectedTotal != null && finalLen != expectedTotal) {
+                    return FetchResult.IoError("Incomplete 206 resume ($finalLen/$expectedTotal)")
+                }
+                return FetchResult.Success(finalLen, finalUri, code)
+            } else if (code != 200) {
+                return FetchResult.ValidationError("Unexpected HTTP $code for open-ended resume")
+            }
+            // Server returned 200 OK instead of 206; fall through cleanly to full byte-0 overwrite (append = false)
+        }
 
         if (hasRange) {
             if (code == 206) {
@@ -389,7 +502,7 @@ object MediaHttpClient {
                 }
             } else if (code == 200) {
                 // Server ignored Range and sent full representation: extract ONLY [start..end]
-                val sliced = sliceStreamRange(body.byteStream(), dest, req.byteRangeStart!!, expectedRangeLen)
+                val sliced = sliceStreamRange(body.byteStream(), dest, req.byteRangeStart!!, expectedRangeLen, req.onBytesRead)
                 return if (sliced == expectedRangeLen) {
                     FetchResult.Success(sliced, finalUri, code)
                 } else {
@@ -416,14 +529,22 @@ object MediaHttpClient {
             expectedExactLen = if (declaredLen > 0L) declaredLen else -1L,
             onBytesRead = req.onBytesRead
         )
-        return if (written < 0L) {
-            runCatching { dest.delete() }
-            FetchResult.ValidationError("Truncated or oversized response (declared=$declaredLen)")
-        } else if (written == 0L) {
-            runCatching { dest.delete() }
-            FetchResult.ValidationError("Empty 0-byte response body")
-        } else {
-            FetchResult.Success(written, finalUri, code)
+        return when {
+            maxBytes > 0L && dest.length() > maxBytes -> {
+                runCatching { dest.delete() }
+                FetchResult.ValidationError("Response exceeded maxBytes ($maxBytes)")
+            }
+            written == 0L -> {
+                runCatching { dest.delete() }
+                FetchResult.ValidationError("Empty 0-byte response body")
+            }
+            written < 0L -> {
+                if (dest.length() < MIN_RESUME_SEGMENT_BYTES || req.byteRangeEnd != null) {
+                    runCatching { dest.delete() }
+                }
+                FetchResult.IoError("Truncated response (declared=$declaredLen, received=${dest.length()})")
+            }
+            else -> FetchResult.Success(written, finalUri, code)
         }
     }
 
@@ -449,10 +570,12 @@ object MediaHttpClient {
             }
             activeHeaders.forEach { (k, v) -> rb.header(k, v) }
 
-            val baseClient = if (req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)) {
-                sharedClient
-            } else {
-                strictDnsClient
+            val isLocalOrExt = req.allowLocalTest || MediaUrlValidator.isLocalExtensionProxy(currentUri)
+            val baseClient = when {
+                req.isBinaryMedia && isLocalOrExt -> binaryMediaClient
+                req.isBinaryMedia -> strictBinaryMediaClient
+                isLocalOrExt -> sharedClient
+                else -> strictDnsClient
             }
             val client = if (req.callTimeoutMs > 0L) {
                 baseClient.newBuilder()
@@ -500,20 +623,22 @@ object MediaHttpClient {
         expectedContentLength: Long,
         maxBytes: Long,
         expectedExactLen: Long,
-        onBytesRead: ((Long) -> Unit)? = null
+        onBytesRead: ((Long) -> Unit)? = null,
+        append: Boolean = false
     ): Long {
         val buf = ByteArray(64 * 1024)
         var total = 0L
+        val existingBase = if (append && dest.exists()) dest.length() else 0L
         var nextSpaceCheckAt = 2L * 1024L * 1024L
         input.use { inp ->
-            FileOutputStream(dest).use { out ->
+            FileOutputStream(dest, append).use { out ->
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val n = inp.read(buf)
                     if (n <= 0) break
                     total += n
                     onBytesRead?.invoke(n.toLong())
-                    if (maxBytes > 0L && total > maxBytes) return -1L
+                    if (maxBytes > 0L && existingBase + total > maxBytes) return -1L
                     if (maxBytes <= 0L && total >= nextSpaceCheckAt) {
                         if (!hasEnoughFreeSpace(dest, MIN_FREE_DISK_BYTES)) return -1L
                         nextSpaceCheckAt = total + (2L * 1024L * 1024L)
@@ -531,7 +656,8 @@ object MediaHttpClient {
         input: InputStream,
         dest: File,
         startOffset: Long,
-        length: Long
+        length: Long,
+        onBytesRead: ((Long) -> Unit)? = null
     ): Long {
         val buf = ByteArray(64 * 1024)
         var skipped = 0L
@@ -543,6 +669,7 @@ object MediaHttpClient {
                 val n = inp.read(buf, 0, toSkip)
                 if (n <= 0) return -1L
                 skipped += n
+                onBytesRead?.invoke(n.toLong())
             }
             FileOutputStream(dest).use { out ->
                 while (written < length) {
@@ -552,6 +679,7 @@ object MediaHttpClient {
                     if (n <= 0) break
                     out.write(buf, 0, n)
                     written += n
+                    onBytesRead?.invoke(n.toLong())
                 }
             }
         }
@@ -594,6 +722,8 @@ object MediaHttpClient {
         url: String,
         headers: Map<String, String> = emptyMap(),
         resumeFrom: Long = 0L,
+        rangeStart: Long? = null,
+        rangeEnd: Long? = null,
         allowLocalTest: Boolean = false,
         block: suspend (Response, URI) -> T
     ): T {
@@ -602,8 +732,8 @@ object MediaHttpClient {
         val req = HttpRequest(
             url = initialUri.toString(),
             headers = headers,
-            byteRangeStart = if (resumeFrom > 0L) resumeFrom else null,
-            byteRangeEnd = null,
+            byteRangeStart = rangeStart ?: if (resumeFrom > 0L) resumeFrom else null,
+            byteRangeEnd = rangeEnd,
             isBinaryMedia = true,
             allowLocalTest = allowLocalTest
         )
@@ -650,6 +780,12 @@ object MediaHttpClient {
     private fun backoffDelayMs(attempt: Int): Long {
         val base = 450L * (1L shl attempt.coerceIn(0, 4))
         val jitter = Random.nextLong(0L, 250L)
+        return (base + jitter).coerceAtMost(MAX_RETRY_AFTER_MS)
+    }
+
+    private fun rateLimitBackoffDelayMs(attempt: Int): Long {
+        val base = (2000L * (1L shl attempt.coerceIn(0, 3))).coerceAtMost(10_000L)
+        val jitter = Random.nextLong(200L, 700L)
         return (base + jitter).coerceAtMost(MAX_RETRY_AFTER_MS)
     }
 

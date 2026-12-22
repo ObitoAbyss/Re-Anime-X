@@ -63,45 +63,42 @@ enum class DownloadSpeedTier(
         workerValue = 4,
         label = "Normal",
         videoWorkers = 4,
-        audioWorkers = 2,
-        description = "4 video + 2 audio workers · Battery & data friendly"
+        audioWorkers = 4,
+        description = "4 video + 4 audio workers · Battery & data friendly"
     ),
     FAST(
         workerValue = 8,
         label = "Fast",
         videoWorkers = 8,
-        audioWorkers = 3,
-        description = "8 video + 3 audio workers · Balanced everyday speed"
+        audioWorkers = 6,
+        description = "8 video + 6 audio workers · Balanced everyday speed"
     ),
     MAX(
         workerValue = 12,
         label = "Max",
         videoWorkers = 12,
-        audioWorkers = 4,
-        description = "12 video + 4 audio workers · Fast Wi-Fi & 5G"
+        audioWorkers = 8,
+        description = "12 video + 8 audio workers · Fast Wi-Fi & 5G"
     ),
     TURBO(
         workerValue = 16,
         label = "Turbo",
         videoWorkers = 16,
-        audioWorkers = 4,
-        description = "16 video + 4 audio workers · High-speed parallel"
+        audioWorkers = 12,
+        description = "16 video + 12 audio workers · High-speed parallel"
     ),
     TURBO_MAX(
         workerValue = 20,
         label = "Turbo Max",
         videoWorkers = 20,
-        audioWorkers = 6,
-        description = "20 video + 6 audio workers · Maximum speed (some servers may rate-limit)"
+        audioWorkers = 16,
+        description = "20 video + 16 audio workers · Maximum speed (some servers may rate-limit)"
     );
 
     fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {
-        val base = if (isAudioTrack) audioWorkers else videoWorkers
-        return if (usesLocalExtProxy) {
-            minOf(base, if (isAudioTrack) 3 else 6)
-        } else {
-            base
-        }
+        // Honor the user's selected speed tier identically for both Built-in and Helper local proxy
+        // now that NetworkHelper uses a 32-connection/host Dispatcher + ConnectionPool.
+        return if (isAudioTrack) audioWorkers else videoWorkers
     }
 
     companion object {
@@ -131,6 +128,7 @@ class EpisodeSpeedMeter(
     private var hasRecordedBytes = false
     private var firstByteMs = 0L
     private var lastByteMs = 0L
+    private var smoothedBps = 0.0
 
     fun recordBytes(delta: Long) {
         if (delta <= 0L) return
@@ -158,7 +156,10 @@ class EpisodeSpeedMeter(
         val minTick = curTick - NUM_BUCKETS + 1L
         synchronized(lock) {
             if (!hasRecordedBytes) return 0L
-            if (nowMs - lastByteMs >= IDLE_ZERO_MS) return 0L
+            if (nowMs - lastByteMs >= IDLE_ZERO_MS) {
+                smoothedBps = 0.0
+                return 0L
+            }
             var total = 0L
             for (i in 0 until NUM_BUCKETS) {
                 val t = bucketTicks[i]
@@ -166,10 +167,15 @@ class EpisodeSpeedMeter(
                     total += buckets[i]
                 }
             }
-            if (total <= 0L) return 0L
+            if (total <= 0L) {
+                smoothedBps = 0.0
+                return 0L
+            }
             val elapsedMs = (nowMs - firstByteMs + BUCKET_MS).coerceAtLeast(MIN_WINDOW_MS)
             val windowMs = elapsedMs.coerceAtMost(WINDOW_MS)
-            return (total * 1000L) / windowMs
+            val instantBps = (total * 1000.0) / windowMs.toDouble()
+            smoothedBps = if (smoothedBps <= 1.0) instantBps else (smoothedBps * 0.65 + instantBps * 0.35)
+            return smoothedBps.toLong().coerceAtLeast(0L)
         }
     }
 
@@ -188,15 +194,16 @@ class EpisodeSpeedMeter(
             hasRecordedBytes = false
             firstByteMs = 0L
             lastByteMs = 0L
+            smoothedBps = 0.0
         }
     }
 
     companion object {
         const val BUCKET_MS = 100L
-        const val NUM_BUCKETS = 20
+        const val NUM_BUCKETS = 40
         const val WINDOW_MS = BUCKET_MS * NUM_BUCKETS
-        const val MIN_WINDOW_MS = 250L
-        const val IDLE_ZERO_MS = 2_500L
+        const val MIN_WINDOW_MS = 400L
+        const val IDLE_ZERO_MS = 3_000L
     }
 }
 
@@ -209,7 +216,13 @@ class ExpectedTrackTracker(
     val committedSegments: MutableMap<String, Int> = LinkedHashMap(),
     val totalSegments: MutableMap<String, Int> = LinkedHashMap(),
     val committedBytes: MutableMap<String, Long> = LinkedHashMap(),
-    val speedMeter: EpisodeSpeedMeter = EpisodeSpeedMeter()
+    val finishedSegments: MutableMap<String, Int> = LinkedHashMap(),
+    val finishedDurationSec: MutableMap<String, Double> = LinkedHashMap(),
+    val finishedBytes: MutableMap<String, Long> = LinkedHashMap(),
+    val liveBytesDownloaded: AtomicLong = AtomicLong(0L),
+    val liveBytesByTrack: java.util.concurrent.ConcurrentHashMap<String, AtomicLong> = java.util.concurrent.ConcurrentHashMap(),
+    val speedMeter: EpisodeSpeedMeter = EpisodeSpeedMeter(),
+    @Volatile var maxEmittedProgress: Float = 0f
 )
 
 /**

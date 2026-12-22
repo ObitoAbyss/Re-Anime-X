@@ -56,7 +56,8 @@ data class BatchDownloadItem(
     val posterUrl: String,
     val seasonHint: String? = null,
     val downloadAllAudioOverride: Boolean? = null,
-    val defaultAudioLangOverride: String? = null
+    val defaultAudioLangOverride: String? = null,
+    val qualityOverride: String? = null
 )
 
 class ReAnimeWebController(
@@ -108,7 +109,8 @@ class ReAnimeWebController(
     private val onVideoBoundsChanged: (android.graphics.Rect) -> Unit = {},
     private val isBackgroundDownloadOnly: Boolean = false,
     private val forcedEpisodeKey: String? = null,
-    private val forcedGeneration: Long = 0L
+    private val forcedGeneration: Long = 0L,
+    private val forcedQuality: String? = null
 ) {
     private fun resolveEpisodeKey(rawKey: String): String =
         forcedEpisodeKey?.trim()?.takeIf { it.isNotBlank() } ?: rawKey
@@ -511,7 +513,7 @@ class ReAnimeWebController(
             put("manualSeconds", settings.hlsManualSeconds)
             put("activeDomain", SitePrefs.extractHost(settings.activeDomain))
             put("isBackgroundDownloadOnly", isBackgroundDownloadOnly)
-            put("downloadQuality", settings.downloadQuality)
+            put("downloadQuality", forcedQuality?.takeIf { it.isNotBlank() } ?: settings.downloadQuality)
         }
         val dlUi = if (!isBackgroundDownloadOnly && rawDownloadsUiJs.isNotBlank()) "\n$rawDownloadsUiJs" else ""
         return "window.__REANIMEX_CONFIG__=${cfg};$dlUi\n$rawPlayerJs"
@@ -740,12 +742,29 @@ class ReAnimeWebController(
                     val posterUrl = obj.optString("posterUrl", "").trim()
                     val allAudioOv = if (obj.has("downloadAllAudio")) obj.optBoolean("downloadAllAudio") else null
                     val defLangOv = obj.optString("defaultAudioLang", "").trim().takeIf { it.isNotBlank() }
+                    val qualOv = obj.optString("quality", "").trim().takeIf { it.isNotBlank() }
                     if (ek.isNotBlank() && (allAudioOv != null || defLangOv != null)) {
                         hlsPrefetchEngine.setEpisodeAudioOverrides(ek, allAudioOv, defLangOv)
                     }
                     if (watchUrl.startsWith("https://")) {
                         mainHandler.post {
-                            onQueueBackgroundDownload(ek, slug, title, ep, lang, server, watchUrl, posterUrl)
+                            onQueueBatchDownload(
+                                listOf(
+                                    BatchDownloadItem(
+                                        episodeKey = ek,
+                                        slug = slug,
+                                        title = title,
+                                        ep = ep,
+                                        lang = lang,
+                                        server = server,
+                                        watchUrl = watchUrl,
+                                        posterUrl = posterUrl,
+                                        downloadAllAudioOverride = allAudioOv,
+                                        defaultAudioLangOverride = defLangOv,
+                                        qualityOverride = qualOv
+                                    )
+                                )
+                            )
                         }
                     }
                 }
@@ -849,6 +868,7 @@ class ReAnimeWebController(
                 "queueBatchEpisodeDownload" -> {
                     val batchAllAudio = if (obj.has("downloadAllAudio")) obj.optBoolean("downloadAllAudio") else null
                     val batchDefLang = obj.optString("defaultAudioLang", "").trim().takeIf { it.isNotBlank() }
+                    val batchQuality = obj.optString("quality", "").trim().takeIf { it.isNotBlank() }
                     val arr = obj.optJSONArray("items")
                     if (arr != null && arr.length() > 0) {
                         val list = mutableListOf<BatchDownloadItem>()
@@ -874,7 +894,8 @@ class ReAnimeWebController(
                                         posterUrl = it.optString("posterUrl", "").trim(),
                                         seasonHint = it.optString("seasonHint", "").trim().takeIf { s -> s.isNotBlank() },
                                         downloadAllAudioOverride = itemAllAudio,
-                                        defaultAudioLangOverride = itemDefLang
+                                        defaultAudioLangOverride = itemDefLang,
+                                        qualityOverride = it.optString("quality", "").trim().takeIf { s -> s.isNotBlank() } ?: batchQuality
                                     )
                                 )
                             }
@@ -1064,9 +1085,10 @@ class ReAnimeWebController(
                     }
                 }
                 "saveEpisodeStreamExtras" -> {
+                    val extrasEpKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val extrasReferer = obj.optString("referer").ifBlank { null }
                     hlsPrefetchEngine.saveEpisodeStreamExtras(
-                        episodeKey = resolveEpisodeKey(obj.optString("episodeKey")),
+                        episodeKey = extrasEpKey,
                         tracksArray = obj.optJSONArray("tracks"),
                         introStart = obj.optDouble("introStart", -1.0),
                         introEnd = obj.optDouble("introEnd", -1.0),
@@ -1082,7 +1104,7 @@ class ReAnimeWebController(
                             if (u.startsWith("http", ignoreCase = true)) fontList.add(u)
                         }
                         if (fontList.isNotEmpty()) {
-                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer)
+                            hlsPrefetchEngine.cacheCustomSubtitleFonts(fontList, extrasReferer, extrasEpKey)
                         }
                     }
                 }
@@ -1129,9 +1151,13 @@ class ReAnimeWebController(
                         keyIvHex = obj.optString("keyIvHex", "")
                     )
                 }
+                "cancelBuffer" -> {
+                    hlsPrefetchEngine.cancelAllEngine1Prefetches()
+                }
                 "prefetchHls" -> {
                     val forceFull = obj.optBoolean("forceFull", false)
-                    if (!currentSettings.hlsPrefetchEnabled && !forceFull) return@runCatching
+                    val userExplicitBuffer = obj.optBoolean("userExplicitBuffer", false)
+                    if (!forceFull && !isBackgroundDownloadOnly && !userExplicitBuffer) return@runCatching
                     val arr = obj.optJSONArray("urls") ?: return@runCatching
                     val list = ArrayList<String>(arr.length())
                     for (i in 0 until arr.length()) {
@@ -1245,7 +1271,8 @@ class ReAnimeWebController(
                             mediaSequence = medSeq,
                             hasDiscontinuity = hasDisc,
                             normalizedManifest = normManifest,
-                            originatingGeneration = forcedGeneration
+                            originatingGeneration = forcedGeneration,
+                            userExplicitBuffer = userExplicitBuffer
                         )
                     }
                 }
@@ -1267,14 +1294,20 @@ class ReAnimeWebController(
                 return serveOfflineLocalAsset(uri, path)
             }
 
-            // Passively capture custom ASS subtitle fonts (.ttf/.otf) loaded by player iframes / JASSUB Web Workers
+            // Passively capture custom ASS subtitle fonts (.ttf/.otf/.woff/.woff2) loaded by player iframes / JASSUB Web Workers
             val lowerPath = path.lowercase()
-            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf")) &&
+            if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf") ||
+                    lowerPath.endsWith(".woff") || lowerPath.endsWith(".woff2")) &&
                 !lowerPath.contains("inter-") && !lowerPath.contains("roboto")
             ) {
                 val fontUrl = uri.toString()
                 val fontRef = request.requestHeaders?.get("Referer") ?: request.requestHeaders?.get("referer")
-                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey))
+                val targetEpKey = if (isBackgroundDownloadOnly && !forcedEpisodeKey.isNullOrBlank()) {
+                    forcedEpisodeKey
+                } else {
+                    resolveEpisodeKey(hlsPrefetchEngine.activeEpisodeKey)
+                }
+                hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, targetEpKey)
             }
 
             if (settings.adBlockEnabled) {
@@ -1284,7 +1317,7 @@ class ReAnimeWebController(
                 }
             }
 
-            if (settings.hlsPrefetchEnabled && !request.isForMainFrame) {
+            if (!request.isForMainFrame) {
                 val prefetched = hlsPrefetchEngine.interceptIfApplicable(request, forcedEpisodeKey = forcedEpisodeKey, originatingGeneration = forcedGeneration, fromBackground = isBackgroundDownloadOnly)
                 if (prefetched != null) return prefetched
             }
@@ -1294,9 +1327,10 @@ class ReAnimeWebController(
             if (isBackgroundDownloadOnly && !request.isForMainFrame) {
                 val lp = path.lowercase()
                 if (lp.endsWith(".ts") || lp.endsWith(".m4s") || lp.endsWith(".mp4") || lp.endsWith(".webm") ||
+                    lp.endsWith(".m4v") || lp.endsWith(".m4a") || lp.endsWith(".cmfv") || lp.endsWith(".cmfa") ||
                     lp.endsWith(".aac") || lp.endsWith(".mp3") || lp.endsWith(".ogg") ||
                     lp.endsWith(".jpg") || lp.endsWith(".jpeg") || lp.endsWith(".png") || lp.endsWith(".webp") ||
-                    lp.endsWith(".woff") || lp.endsWith(".woff2")) {
+                    lp.endsWith(".ttf") || lp.endsWith(".otf") || lp.endsWith(".woff") || lp.endsWith(".woff2")) {
                     return WebResourceResponse(
                         "application/octet-stream",
                         null,
@@ -1338,6 +1372,10 @@ class ReAnimeWebController(
                 return true
             }
 
+            if (settings.adBlockEnabled && adBlocker.isBlocked(uri, settings.activeDomain, isMainFrame = true, acceptHeader = null)) {
+                return true
+            }
+
             runCatching {
                 CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, uri)
             }.onFailure {
@@ -1373,43 +1411,55 @@ class ReAnimeWebController(
                     (function(){
                       if (window.__reanimexRpcWatcherInstalled) return;
                       window.__reanimexRpcWatcherInstalled = true;
+                      var rpcMetaCache = null;
+                      var rpcLastBrowsingHref = '';
                       function emitRpc() {
                         try {
                           if (!window.ReAnimeXBridge || !window.ReAnimeXBridge.postMessage) return;
                           var path = location.pathname || '';
                           var m = path.match(/\/watch\/([^\/?#]+)/i);
                           if (!m) {
-                            window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback', browsing: true }));
+                            rpcMetaCache = null;
+                            if (rpcLastBrowsingHref !== location.href) {
+                              rpcLastBrowsingHref = location.href;
+                              window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback', browsing: true }));
+                            }
                             return;
                           }
+                          rpcLastBrowsingHref = '';
+                          var href = location.href;
                           var slug = decodeURIComponent(m[1] || '');
                           var qs = new URLSearchParams(location.search || '');
                           var ep = qs.get('ep') || (path.match(/ep(?:isode)?[-_]?(\d+(?:\.\d+)?)/i) || [])[1] || '1';
-                          function pickGoodTitle() {
-                            var bad = /^(en\s*jp|jp\s*en|en|jp|sub|dub|home|watch|re:?anime)$/i;
-                            var cands = [];
-                            var h1 = document.querySelector('main h1, article h1, .anime-detail h1, h1');
-                            if (h1 && h1.textContent) cands.push(h1.textContent);
-                            var bc = document.querySelector('nav a[href*="/anime/"], a[href*="/anime/"]');
-                            if (bc && bc.textContent) cands.push(bc.textContent);
-                            if (document.title) cands.push(document.title);
-                            for (var i = 0; i < cands.length; i++) {
-                              var t = String(cands[i] || '').replace(/^watch\s+/i, '').replace(/\s+episode\s+\d+.*$/i, '').replace(/\s*[-|·]\s*re:?anime.*$/i, '').replace(/\s+/g, ' ').trim();
-                              if (t && t.length >= 2 && !bad.test(t)) return t;
-                            }
-                            return slug.replace(/-[a-z0-9]{5,7}$/i, '').replace(/-/g, ' ').replace(/\b\w/g, function(c){ return c.toUpperCase(); }).trim();
-                          }
-                          var rawTitle = pickGoodTitle();
-                          var posterEl = document.querySelector('img[src*="poster"], img[src*="cover"], .film-poster img, [class*="poster"] img');
-                          var posterUrl = posterEl ? (posterEl.currentSrc || posterEl.src || '') : '';
-                          var pageText = (document.body ? document.body.innerText : '').slice(0, 3500);
-                          var isNsfw = /\b(18\+|R\+|Rx|Hentai|Erotica|Adult Only|NSFW)\b/i.test(pageText);
-                          var genres = [];
-                          document.querySelectorAll('a[href*="/genre/"], .genre, .badge, [class*="tag"]').forEach(function(el){
-                            var t = (el.textContent || '').trim();
-                            if (t && t.length <= 24 && genres.length < 12) genres.push(t);
-                          });
                           var lang = /\bdub\b/i.test(qs.get('lang') || '') ? 'dub' : 'sub';
+                          if (!rpcMetaCache || rpcMetaCache.href !== href || (!rpcMetaCache.posterUrl && rpcMetaCache.tries < 3)) {
+                            function pickGoodTitle() {
+                              var bad = /^(en\s*jp|jp\s*en|en|jp|sub|dub|home|watch|re:?anime)$/i;
+                              var cands = [];
+                              var h1 = document.querySelector('main h1, article h1, .anime-detail h1, h1');
+                              if (h1 && h1.textContent) cands.push(h1.textContent);
+                              var bc = document.querySelector('nav a[href*="/anime/"], a[href*="/anime/"]');
+                              if (bc && bc.textContent) cands.push(bc.textContent);
+                              if (document.title) cands.push(document.title);
+                              for (var i = 0; i < cands.length; i++) {
+                                var t = String(cands[i] || '').replace(/^watch\s+/i, '').replace(/\s+episode\s+\d+.*$/i, '').replace(/\s*[-|·]\s*re:?anime.*$/i, '').replace(/\s+/g, ' ').trim();
+                                if (t && t.length >= 2 && !bad.test(t)) return t;
+                              }
+                              return slug.replace(/-[a-z0-9]{5,7}$/i, '').replace(/-/g, ' ').replace(/\b\w/g, function(c){ return c.toUpperCase(); }).trim();
+                            }
+                            var posterEl = document.querySelector('img[src*="poster"], img[src*="cover"], .film-poster img, [class*="poster"] img');
+                            var posterUrl = posterEl ? (posterEl.currentSrc || posterEl.src || '') : '';
+                            var mainEl = document.querySelector('main, article, .anime-detail') || document.body;
+                            var pageText = (mainEl ? (mainEl.textContent || '') : '').slice(0, 3500);
+                            var isNsfw = /\b(18\+|R\+|Rx|Hentai|Erotica|Adult Only|NSFW)\b/i.test(pageText);
+                            var genres = [];
+                            document.querySelectorAll('a[href*="/genre/"], .genre, .badge, [class*="tag"]').forEach(function(el){
+                              var t = (el.textContent || '').trim();
+                              if (t && t.length <= 24 && genres.length < 12) genres.push(t);
+                            });
+                            var prevTries = (rpcMetaCache && rpcMetaCache.href === href) ? (rpcMetaCache.tries || 0) : 0;
+                            rpcMetaCache = { href: href, title: pickGoodTitle(), posterUrl: posterUrl, isNsfw: isNsfw, genres: genres, tries: prevTries + 1 };
+                          }
                           var vid = document.querySelector('video');
                           var ifrState = window.__reanimexIframeRpcState || null;
                           var isPlaying = vid ? (!vid.paused && !vid.ended) : (ifrState ? !!ifrState.isPlaying : true);
@@ -1417,17 +1467,17 @@ class ReAnimeWebController(
                           var dur = (vid && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : (ifrState && isFinite(ifrState.durationSec) ? ifrState.durationSec : 0);
                           window.ReAnimeXBridge.postMessage(JSON.stringify({ action: 'reportRpcPlayback',
                             browsing: false,
-                            title: rawTitle,
+                            title: rpcMetaCache.title,
                             slug: slug,
                             ep: String(ep),
                             lang: lang,
-                            posterUrl: posterUrl,
-                            watchUrl: location.href,
+                            posterUrl: rpcMetaCache.posterUrl,
+                            watchUrl: href,
                             isPlaying: isPlaying,
                             positionSec: pos,
                             durationSec: dur,
-                            isNsfw: isNsfw,
-                            genres: genres
+                            isNsfw: rpcMetaCache.isNsfw,
+                            genres: rpcMetaCache.genres
                           }));
                         } catch (_) {}
                       }

@@ -33,8 +33,11 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.Inflater
 
 data class CachedSegmentMeta(
     val key: String,
@@ -124,8 +127,9 @@ class HlsPrefetchEngine(
 ) {
     private val appContext = context.applicationContext
 
-    // Engine 1: Temporary LRU FastStream online buffer (strictly isolated from Offline Downloads)
-    private val cacheDir = File(context.filesDir, "faststream_buffer").apply { mkdirs() }
+    // Engine 1: Temporary session-only online buffer in cacheDir (auto-wiped on app start/close & episode switch)
+    private val cacheDir = File(context.cacheDir, "faststream_buffer").apply { mkdirs() }
+    private val legacyFastStreamDir = File(context.filesDir, "faststream_buffer")
     private val legacyCacheDir = File(context.filesDir, "hls_persistent_cache").apply { mkdirs() }
     private val indexFile = File(cacheDir, "cache_index.json")
     // Engine 2: Dedicated Offline Stream-Append Downloader (offline_episodes/<epHash>/video.ts)
@@ -137,6 +141,10 @@ class HlsPrefetchEngine(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val prefetchDispatcher = Dispatchers.IO.limitedParallelism(PARALLEL_WORKERS)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val videoBufferDispatcher = Dispatchers.IO.limitedParallelism(12)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val audioBufferDispatcher = Dispatchers.IO.limitedParallelism(6)
     private val scope = CoroutineScope(SupervisorJob() + prefetchDispatcher)
 
     private val inFlight = ConcurrentHashMap<String, Deferred<File?>>()
@@ -149,6 +157,7 @@ class HlsPrefetchEngine(
     private val lastProgressEmitMs = ConcurrentHashMap<String, Long>()
 
     @Volatile var activeEpisodeKey: String = ""
+    @Volatile var activeBufferEpisodeKey: String = ""
     @Volatile var preferredQuality: String = "auto"
     @Volatile var downloadSubsMode: String = com.obitoabyss.reanimex.data.SitePrefs.DL_SUBS_ALL
     @Volatile var downloadAllAudio: Boolean = true
@@ -300,6 +309,8 @@ class HlsPrefetchEngine(
             packEpisodeDirToMkv(epKey, epDir, originatingGen)
         }
         scope.launch {
+            clearSessionBufferInternal()
+            runCatching { if (legacyFastStreamDir.exists()) legacyFastStreamDir.deleteRecursively() }
             loadIndex()
             sweepExpiredAndTrim()
         }
@@ -867,41 +878,181 @@ class HlsPrefetchEngine(
         }
     }
 
+    private val inFlightFontNames = ConcurrentHashMap.newKeySet<String>()
+
     fun cacheCustomSubtitleFonts(fontUrls: List<String>, referer: String?, episodeKey: String = activeEpisodeKey) {
         if (fontUrls.isEmpty()) return
+        if (downloadSubsMode == SitePrefs.DL_SUBS_NONE) return
         val cleanEpKey = episodeKey.trim()
         scope.launch {
-            val targetDir = if (cleanEpKey.isNotBlank()) {
+            val globalFontDir = File(appContext.filesDir, "mpv_fonts").apply { mkdirs() }
+            val epFontDir = if (cleanEpKey.isNotBlank()) {
                 File(offlineEngine.episodeDirFor(cleanEpKey), "fonts").apply { mkdirs() }
-            } else {
-                File(appContext.filesDir, "mpv_fonts").apply { mkdirs() }
-            }
+            } else null
             for (rawUrl in fontUrls.distinct()) {
                 val u = rawUrl.trim()
                 if (!u.startsWith("http")) continue
                 val cleanName = u.substringBefore("?").substringAfterLast("/").replace(Regex("""[^A-Za-z0-9._-]"""), "_")
-                if (!cleanName.endsWith(".ttf", ignoreCase = true) && !cleanName.endsWith(".otf", ignoreCase = true)) continue
-                val dest = File(targetDir, cleanName)
-                if (dest.exists() && dest.length() > 1_024L) continue
-                runCatching {
-                    val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 15_000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                        if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { inp -> dest.outputStream().use { out -> inp.copyTo(out) } }
-                            logger.log("HLS", "Cached episode ASS font: ${dest.name} (${dest.length() / 1024} KB)")
+                val lowerClean = cleanName.lowercase(Locale.US)
+                if (!lowerClean.endsWith(".ttf") && !lowerClean.endsWith(".otf") &&
+                    !lowerClean.endsWith(".woff") && !lowerClean.endsWith(".woff2")
+                ) continue
+                val epDest = epFontDir?.let { File(it, lowerClean) }
+                if (epDest != null && epDest.exists() && epDest.length() > 1_024L) continue
+                val globalDest = File(globalFontDir, lowerClean)
+                val legacyGlobal = if (cleanName != lowerClean) File(globalFontDir, cleanName) else null
+                val existingGlobal = when {
+                    globalDest.exists() && globalDest.length() > 1_024L -> globalDest
+                    legacyGlobal != null && legacyGlobal.exists() && legacyGlobal.length() > 1_024L -> legacyGlobal
+                    else -> null
+                }
+                if (existingGlobal != null) {
+                    if (epDest != null) {
+                        runCatching {
+                            existingGlobal.copyTo(epDest, overwrite = true)
+                            if (lowerClean.endsWith(".woff")) unpackWoff1ToSfnt(epDest)
                         }
-                    } finally {
-                        conn.disconnect()
                     }
+                    continue
+                }
+                if (!inFlightFontNames.add(lowerClean)) continue
+                try {
+                    runCatching {
+                        val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8_000
+                            readTimeout = 15_000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "Mozilla/5.0")
+                            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+                        }
+                        try {
+                            if (conn.responseCode in 200..299) {
+                                val tmpFont = File(globalFontDir, "$lowerClean.tmp")
+                                conn.inputStream.use { inp -> tmpFont.outputStream().use { out -> inp.copyTo(out) } }
+                                if (tmpFont.length() > 1_024L) {
+                                    if (!tmpFont.renameTo(globalDest)) {
+                                        tmpFont.copyTo(globalDest, overwrite = true)
+                                        tmpFont.delete()
+                                    }
+                                    logger.log("HLS", "Cached ASS font: ${globalDest.name} (${globalDest.length() / 1024} KB)")
+                                    if (epDest != null) {
+                                        runCatching { globalDest.copyTo(epDest, overwrite = true) }
+                                    }
+                                    if (lowerClean.endsWith(".woff")) {
+                                        unpackWoff1ToSfnt(globalDest)?.let { unpacked ->
+                                            if (epFontDir != null) {
+                                                runCatching { unpacked.copyTo(File(epFontDir, unpacked.name), overwrite = true) }
+                                            }
+                                            logger.log("HLS", "Unpacked WOFF1 font for libass: ${unpacked.name} (${unpacked.length() / 1024} KB)")
+                                        }
+                                    }
+                                } else {
+                                    tmpFont.delete()
+                                }
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    }
+                } finally {
+                    inFlightFontNames.remove(lowerClean)
                 }
             }
         }
+    }
+
+    /** Unpacks a WOFF 1.0 (`wOFF`) container into raw SFNT (`.ttf`/`.otf`) so libass renders it natively. */
+    private fun unpackWoff1ToSfnt(woffFile: File): File? {
+        if (!woffFile.exists() || woffFile.length() < 44L || woffFile.length() > 12L * 1024L * 1024L) return null
+        val bytes = runCatching { woffFile.readBytes() }.getOrNull() ?: return null
+        if (bytes.size < 44) return null
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        if (bb.int != 0x774F4646) return null // "wOFF"
+        val flavor = bb.int
+        bb.int // totalLength
+        val numTables = bb.short.toInt() and 0xFFFF
+        bb.short // reserved
+        val totalSfntSize = bb.int.toLong() and 0xFFFFFFFFL
+        if (numTables <= 0 || numTables > 128 || totalSfntSize !in 16L..(16L * 1024L * 1024L)) return null
+        if (44 + numTables * 20 > bytes.size) return null
+
+        data class WoffEntry(val tag: Int, val offset: Int, val compLen: Int, val origLen: Int, val origChecksum: Int)
+        val entries = ArrayList<WoffEntry>(numTables)
+        for (i in 0 until numTables) {
+            val tag = bb.int
+            val off = bb.int
+            val cLen = bb.int
+            val oLen = bb.int
+            val chk = bb.int
+            if (off < 44 || cLen <= 0 || oLen <= 0 || oLen > 12 * 1024 * 1024 || off.toLong() + cLen.toLong() > bytes.size) return null
+            entries.add(WoffEntry(tag, off, cLen, oLen, chk))
+        }
+
+        val sfntHeaderSize = 12 + numTables * 16
+        val out = java.io.ByteArrayOutputStream(totalSfntSize.toInt().coerceAtLeast(sfntHeaderSize))
+        val hdr = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
+        val entrySelector = 31 - Integer.numberOfLeadingZeros(numTables)
+        val searchRange = (1 shl entrySelector) * 16
+        val rangeShift = numTables * 16 - searchRange
+        hdr.putInt(flavor)
+        hdr.putShort(numTables.toShort())
+        hdr.putShort(searchRange.toShort())
+        hdr.putShort(entrySelector.toShort())
+        hdr.putShort(rangeShift.toShort())
+        out.write(hdr.array())
+
+        val tableDataChunks = ArrayList<ByteArray>(numTables)
+        var curOffset = sfntHeaderSize
+        val dirBuf = ByteBuffer.allocate(numTables * 16).order(ByteOrder.BIG_ENDIAN)
+        for (e in entries) {
+            val rawTable = if (e.compLen < e.origLen) {
+                val inflater = Inflater()
+                try {
+                    inflater.setInput(bytes, e.offset, e.compLen)
+                    val dst = ByteArray(e.origLen)
+                    if (inflater.inflate(dst) != e.origLen) return null
+                    dst
+                } finally {
+                    inflater.end()
+                }
+            } else {
+                bytes.copyOfRange(e.offset, e.offset + e.origLen)
+            }
+            tableDataChunks.add(rawTable)
+            dirBuf.putInt(e.tag)
+            dirBuf.putInt(e.origChecksum)
+            dirBuf.putInt(curOffset)
+            dirBuf.putInt(e.origLen)
+            curOffset += (e.origLen + 3) and 3.inv()
+        }
+        out.write(dirBuf.array())
+        val pad = ByteArray(3)
+        for (chunk in tableDataChunks) {
+            out.write(chunk)
+            val rem = chunk.size and 3
+            if (rem != 0) out.write(pad, 0, 4 - rem)
+        }
+
+        val outExt = if (flavor == 0x4F54544F) "otf" else "ttf"
+        val outFile = File(woffFile.parentFile, "${woffFile.nameWithoutExtension}.$outExt")
+        outFile.writeBytes(out.toByteArray())
+        return outFile
+    }
+
+    private fun isPgsSupBytes(url: String, rawBytes: ByteArray): Boolean =
+        url.substringBefore("?").endsWith(".sup", ignoreCase = true) &&
+            rawBytes.size >= 2 &&
+            rawBytes[0] == 'P'.code.toByte() &&
+            rawBytes[1] == 'G'.code.toByte()
+
+    private fun savePgsSupFiles(cleanKey: String, epHash: String, subSuffix: String, rawBytes: ByteArray): String {
+        val fn = "ep_${epHash}_sub_${subSuffix}.sup"
+        File(metadataDir, fn).writeBytes(rawBytes)
+        runCatching {
+            val epSubDir = File(offlineEngine.episodeDirFor(cleanKey), "subs").apply { mkdirs() }
+            File(epSubDir, "sub_${subSuffix}.sup").writeBytes(rawBytes)
+        }
+        return fn
     }
 
     fun saveEpisodeStreamExtras(
@@ -962,7 +1113,11 @@ class HlsPrefetchEngine(
                         async<Pair<String, String>?>(Dispatchers.IO) {
                             try {
                                 val rawBytes = downloadBytes(u, headers) ?: return@async null
-                                if (rawBytes.size < 16 || rawBytes.size > 6 * 1024 * 1024) return@async null
+                                if (rawBytes.size < 16 || rawBytes.size > 24 * 1024 * 1024) return@async null
+                                if (isPgsSupBytes(u, rawBytes)) {
+                                    return@async Pair(lbl, savePgsSupFiles(cleanKey, epHash, i.toString(), rawBytes))
+                                }
+                                if (rawBytes.size > 6 * 1024 * 1024) return@async null
                                 val text = String(rawBytes, Charsets.UTF_8).replace("\uFEFF", "")
                                 if (text.contains("#xywh=", ignoreCase = true)) return@async null
                                 val isAss = text.contains("[Events]", ignoreCase = true) || text.contains("Dialogue:", ignoreCase = true)
@@ -1033,7 +1188,7 @@ class HlsPrefetchEngine(
         val cleanKey = episodeKey.trim()
         if (cleanKey.isBlank()) return null
         val epHash = cacheKey(cleanKey)
-        return listOf("ass", "vtt", "srt")
+        return listOf("ass", "vtt", "srt", "sup")
             .map { ext -> File(metadataDir, "ep_${epHash}_subs.$ext") }
             .firstOrNull { it.exists() && it.length() > 12L }
     }
@@ -1082,7 +1237,7 @@ class HlsPrefetchEngine(
                 val epHash = cacheKey(cleanKey)
                 val urlHash = cacheKey(cleanUrl.substringBefore("?")).take(10)
                 // Skip if this exact subtitle URL was already saved for this episode
-                val existingFile = listOf("ass", "vtt", "srt")
+                val existingFile = listOf("ass", "vtt", "srt", "sup")
                     .map { ext -> File(metadataDir, "ep_${epHash}_sub_${urlHash}.$ext") }
                     .firstOrNull { it.exists() && it.length() > 20L }
                 if (existingFile != null) return@launch
@@ -1090,7 +1245,30 @@ class HlsPrefetchEngine(
                 val headers = mutableMapOf<String, String>()
                 if (!referer.isNullOrBlank()) headers["Referer"] = referer
                 val rawBytes = downloadBytes(cleanUrl, headers) ?: return@launch
-                if (rawBytes.size < 16 || rawBytes.size > 4 * 1024 * 1024) return@launch
+                if (rawBytes.size < 16 || rawBytes.size > 24 * 1024 * 1024) return@launch
+                if (isPgsSupBytes(cleanUrl, rawBytes)) {
+                    val fn = savePgsSupFiles(cleanKey, epHash, urlHash, rawBytes)
+                    synchronized(subManifestLock) {
+                        val manifestFile = File(metadataDir, "ep_${epHash}_subs_manifest.json")
+                        val arr = if (manifestFile.exists() && manifestFile.length() > 2L) {
+                            runCatching { JSONArray(manifestFile.readText(Charsets.UTF_8)) }.getOrDefault(JSONArray())
+                        } else JSONArray()
+                        var exists = false
+                        for (i in 0 until arr.length()) {
+                            if (arr.optJSONObject(i)?.optString("file") == fn) { exists = true; break }
+                        }
+                        if (!exists) {
+                            arr.put(JSONObject().apply {
+                                put("label", "PGS (SUP)")
+                                put("file", fn)
+                            })
+                            manifestFile.writeText(arr.toString(), Charsets.UTF_8)
+                        }
+                    }
+                    logger.log("HLS", "Cached raw PGS subtitle (.sup, ${rawBytes.size / 1024} KB) for $cleanKey")
+                    return@launch
+                }
+                if (rawBytes.size > 4 * 1024 * 1024) return@launch
                 val text = String(rawBytes, Charsets.UTF_8).replace("\uFEFF", "")
                 if (text.contains("#xywh=", ignoreCase = true)) return@launch
                 val isAss = text.contains("[Events]", ignoreCase = true) || text.contains("Dialogue:", ignoreCase = true)
@@ -1147,9 +1325,9 @@ class HlsPrefetchEngine(
         }
     }
 
-    fun exportDownloadsJson(): String {
+    fun exportDownloadsJson(refreshDiskStats: Boolean = true): String {
         val arr = JSONArray()
-        getEpisodeDownloads().forEach { em ->
+        getEpisodeDownloads(refreshDiskStats = refreshDiskStats).forEach { em ->
             val totalAnimeEps = totalEpsCacheBySlug.computeIfAbsent(em.slug) {
                 runCatching { loadOfflineAnimeMeta(em.slug, em).episodes.size }.getOrDefault(0)
             }
@@ -1200,8 +1378,8 @@ class HlsPrefetchEngine(
         return arr.toString()
     }
 
-    fun getEpisodeDownloads(): List<EpisodeDownloadMeta> {
-        val engine2 = offlineEngine.getEpisodes()
+    fun getEpisodeDownloads(refreshDiskStats: Boolean = true): List<EpisodeDownloadMeta> {
+        val engine2 = offlineEngine.getEpisodes(refreshDiskStats = refreshDiskStats)
         val seenKeys = engine2.mapTo(HashSet()) { it.episodeKey }
         val out = ArrayList<EpisodeDownloadMeta>(engine2.size + episodeMetaByKey.size)
         out.addAll(engine2)
@@ -1605,8 +1783,14 @@ class HlsPrefetchEngine(
         manifest: CapturedAudioTrackManifestV2,
         destFile: File,
         epDir: File,
+        episodeKey: String = "",
+        originatingGen: Long = 0L,
         onSegmentProgress: ((Int, Int) -> Unit)? = null
     ): Pair<Boolean, String> {
+        val cleanEpKey = episodeKey.trim()
+        fun isGenSuperseded(): Boolean =
+            originatingGen > 0L && cleanEpKey.isNotBlank() && offlineEngine.getEpisodeGeneration(cleanEpKey) != originatingGen
+        if (isGenSuperseded()) return false to "Superseded or cancelled"
         val segs = manifest.segments
         if (segs.isEmpty()) return false to "Manifest has 0 segments"
         for (seg in segs) {
@@ -1683,7 +1867,7 @@ class HlsPrefetchEngine(
         if (cacheReset) {
             logger.log("HLS", "Secondary audio fingerprint changed for '${manifest.name}' (${manifest.renditionId}); wiped stale tmp_audio cache")
         }
-        val workers = audioWorkerCount.coerceIn(2, 6)
+        val workers = offlineEngine.configuredWorkerCount.coerceIn(4, 20)
         val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val firstFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val completedSegs = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1691,6 +1875,7 @@ class HlsPrefetchEngine(
         try {
             val futures = segs.mapIndexed { idx, seg ->
                 pool.submit {
+                    if (firstFailure.get() != null || isGenSuperseded() || Thread.currentThread().isInterrupted) return@submit
                     var lastErr = "Segment #$idx download failed"
                     val rawFile = File(tmpDir, "seg_${idx}_raw.bin")
                     val sf = File(tmpDir, "seg_$idx.ts")
@@ -1704,7 +1889,7 @@ class HlsPrefetchEngine(
                     }
                     var segSucceeded = false
                     for (outerTry in 0 until 2) {
-                        if (segSucceeded) break
+                        if (segSucceeded || firstFailure.get() != null || isGenSuperseded() || Thread.currentThread().isInterrupted) break
                         if (outerTry > 0) runCatching { Thread.sleep(900L * outerTry) }
                     try {
                         val req = MediaHttpClient.HttpRequest(
@@ -1756,6 +1941,38 @@ class HlsPrefetchEngine(
                                     iv[b] = (sVal and 0xFFL).toByte()
                                     sVal = sVal ushr 8
                                 }
+                            }
+                            if (rawFile.length() <= 8L * 1024L * 1024L) {
+                                val plainBytes = Aes128StreamDecryptor.decryptFileToBytes(rawFile, keyBytes, iv).getOrNull()
+                                runCatching { rawFile.delete() }
+                                if (plainBytes == null || plainBytes.isEmpty()) {
+                                    lastErr = "Segment #$idx AES-128 decryption failed"
+                                    firstFailure.compareAndSet(null, lastErr)
+                                    return@submit
+                                }
+                                val memCheck = MpegTsValidator.validateBytes(plainBytes, plainBytes.size)
+                                if (memCheck is MpegTsValidator.ValidationResult.Valid) {
+                                    val startOff = memCheck.syncOffset
+                                    val outLen = plainBytes.size - startOff
+                                    if (outLen > 0) {
+                                        val tmpSf = File(tmpDir, "seg_${idx}.ts.tmp")
+                                        val writeOk = runCatching {
+                                            java.io.FileOutputStream(tmpSf).use { fos -> fos.write(plainBytes, startOff, outLen) }
+                                            if (sf.exists()) sf.delete()
+                                            tmpSf.renameTo(sf)
+                                        }.getOrDefault(false)
+                                        if (writeOk) {
+                                            segFiles[idx] = sf to 0
+                                            segSucceeded = true
+                                            onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                                            continue
+                                        }
+                                        runCatching { tmpSf.delete() }
+                                    }
+                                }
+                                lastErr = "Segment #$idx invalid TS (${(memCheck as? MpegTsValidator.ValidationResult.Invalid)?.reason ?: "write failed"})"
+                                runCatching { sf.delete() }
+                                continue
                             }
                             val decOk = runCatching {
                                 val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
@@ -1812,7 +2029,23 @@ class HlsPrefetchEngine(
                     }
                 }
             }
-            futures.forEach { runCatching { it.get() } }
+            for (f in futures) {
+                while (!f.isDone) {
+                    if (isGenSuperseded() || Thread.currentThread().isInterrupted) {
+                        firstFailure.compareAndSet(null, "Cancelled")
+                        futures.forEach { it.cancel(true) }
+                        break
+                    }
+                    try {
+                        f.get(250L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        break
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        continue
+                    } catch (_: Throwable) {
+                        break
+                    }
+                }
+            }
         } finally {
             pool.shutdownNow()
         }
@@ -1974,122 +2207,282 @@ class HlsPrefetchEngine(
         }.getOrDefault(emptyList())
     }
 
-    private fun downloadCapturedAudioManifestToTs(
-        manifest: CapturedAudioTrackManifest,
+    private data class StreamingAudioSegSpec(
+        val url: String,
+        val seqNum: Long,
+        val method: String,
+        val keyUri: String?,
+        val ivHex: String?
+    )
+
+    private fun downloadAudioSegmentsToTsStreaming(
+        trackLabel: String,
+        renditionId: String,
+        referer: String?,
+        segs: List<StreamingAudioSegSpec>,
         destFile: File,
-        epDir: File
+        epDir: File?,
+        episodeKey: String = "",
+        originatingGen: Long = 0L,
+        preloadedKey: ByteArray? = null,
+        preloadedKeyUri: String? = null,
+        onSegmentProgress: ((Int, Int) -> Unit)? = null
     ): Boolean {
-        return runCatching {
-            val chromeUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            val originHdr = manifest.referer?.let { ref ->
-                runCatching {
-                    val u = URI(ref)
-                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else null
-                }.getOrNull()
-            }
-            fun headersFor(targetUrl: String): Map<String, String> = buildMap {
-                put("User-Agent", chromeUa)
-                put("Accept", "*/*")
-                if (!manifest.referer.isNullOrBlank()) put("Referer", manifest.referer)
-                if (!originHdr.isNullOrBlank()) put("Origin", originHdr)
-                val ck = runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
-                if (!ck.isNullOrBlank()) put("Cookie", ck)
-            }
-            var resolvedKey: ByteArray? = manifest.keyB64?.let { b64 ->
-                runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT).takeIf { it.size == 16 } }.getOrNull()
-            }
-            if (resolvedKey == null && !manifest.keyUrl.isNullOrBlank()) {
-                for (attempt in 0 until 3) {
-                    if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
-                    resolvedKey = downloadBytes(manifest.keyUrl, headersFor(manifest.keyUrl))?.takeIf { it.size == 16 }
-                    if (resolvedKey != null) break
-                }
-            }
-            if (!manifest.keyUrl.isNullOrBlank() && (resolvedKey == null || resolvedKey.size != 16)) {
-                logger.log("MKV", "Captured audio '${manifest.name}' missing valid 16-byte AES-128 key (strict exact-key policy)", isError = true)
-                return false
-            }
-            val keyBytes = resolvedKey
-            val totalSegs = manifest.segmentUrls.size
-            if (totalSegs == 0) return false
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
-            val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val results = arrayOfNulls<ByteArray>(totalSegs)
-            try {
-                val futures = manifest.segmentUrls.mapIndexed { idx, segUrl ->
-                    pool.submit {
-                        var raw: ByteArray? = null
-                        for (attempt in 0 until 3) {
-                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
-                            raw = downloadBytes(segUrl, headersFor(segUrl))
-                            if (raw != null && raw.isNotEmpty()) break
+        if (segs.isEmpty()) return false
+        val cleanEpKey = episodeKey.trim()
+        fun isGenSuperseded(): Boolean =
+            originatingGen > 0L && cleanEpKey.isNotBlank() && offlineEngine.getEpisodeGeneration(cleanEpKey) != originatingGen
+        if (isGenSuperseded()) return false
+
+        val chromeUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        val originHdr = referer?.let { ref ->
+            runCatching {
+                val u = URI(ref)
+                if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else null
+            }.getOrNull()
+        }
+        fun headersFor(targetUrl: String): Map<String, String> = buildMap {
+            put("User-Agent", chromeUa)
+            put("Accept", "*/*")
+            if (!referer.isNullOrBlank()) put("Referer", referer)
+            if (!originHdr.isNullOrBlank()) put("Origin", originHdr)
+            val ck = runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
+            if (!ck.isNullOrBlank()) put("Cookie", ck)
+        }
+
+        val keyCache = ConcurrentHashMap<String, ByteArray>()
+        if (preloadedKey != null && preloadedKey.size == 16 && !preloadedKeyUri.isNullOrBlank()) {
+            keyCache[preloadedKeyUri] = preloadedKey
+        }
+        val fp = segs.joinToString("|") { "${it.url}#${it.method}" }.let {
+            AudioCaptureUtils.sha256Hex(it.toByteArray(Charsets.UTF_8)).take(16)
+        }
+        val baseDir = epDir ?: destFile.parentFile ?: File(appContext.cacheDir, "tmp_aud")
+        val (tmpDir, _) = SecondaryAudioCacheHelper.prepareTmpDir(baseDir, renditionId.ifBlank { destFile.nameWithoutExtension }, fp)
+        val workers = offlineEngine.configuredWorkerCount.coerceIn(4, 20)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+        val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val failedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val segFiles = arrayOfNulls<Pair<File, Int>>(segs.size)
+        try {
+            val futures = segs.mapIndexed { idx, seg ->
+                pool.submit {
+                    if (failedFlag.get() || isGenSuperseded() || Thread.currentThread().isInterrupted) return@submit
+                    val sf = File(tmpDir, "seg_$idx.ts")
+                    if (sf.exists() && sf.length() > 188L) {
+                        val existingCheck = MpegTsValidator.validateFullSegmentFile(sf)
+                        if (existingCheck is MpegTsValidator.FullValidationResult.Valid) {
+                            segFiles[idx] = sf to existingCheck.syncOffset
+                            downloadedCount.incrementAndGet()
+                            return@submit
                         }
-                        if (raw == null || raw.isEmpty()) return@submit
-                        val finalBytes: ByteArray? = if (keyBytes != null) {
+                    }
+                    val rawFile = File(tmpDir, "seg_${idx}_raw.bin")
+                    try {
+                        val req = MediaHttpClient.HttpRequest(
+                            url = seg.url,
+                            headers = headersFor(seg.url),
+                            isBinaryMedia = true,
+                            allowLocalTest = offlineEngine.allowLocalTestUrls
+                        )
+                        val fetchRes = runBlocking {
+                            LocalHlsLoopbackProxy.fetchToFileWithOptionalFallback(
+                                req = req,
+                                dest = rawFile,
+                                maxBytes = 32L * 1024L * 1024L,
+                                maxRetries = 5,
+                                proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
+                                proxy = localProxyFallback,
+                                forceProxy = forceLocalProxyDebug
+                            )
+                        }
+                        if (fetchRes !is MediaHttpClient.FetchResult.Success || !rawFile.exists() || rawFile.length() == 0L) {
+                            failedFlag.set(true)
+                            return@submit
+                        }
+                        if (seg.method == "AES-128") {
+                            val keyBytes: ByteArray? = when {
+                                preloadedKey != null && preloadedKey.size == 16 && (seg.keyUri.isNullOrBlank() || seg.keyUri == preloadedKeyUri) -> preloadedKey
+                                !seg.keyUri.isNullOrBlank() -> keyCache.computeIfAbsent(seg.keyUri) { kUrl ->
+                                    runBlocking {
+                                        LocalHlsLoopbackProxy.fetchExactKey16WithOptionalFallback(
+                                            url = kUrl,
+                                            headers = headersFor(kUrl),
+                                            allowLocalTest = offlineEngine.allowLocalTestUrls,
+                                            maxRetries = 3,
+                                            proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
+                                            proxy = localProxyFallback,
+                                            forceProxy = forceLocalProxyDebug
+                                        ).getOrNull()
+                                    } ?: ByteArray(0)
+                                }
+                                else -> null
+                            }
+                            if (keyBytes == null || keyBytes.size != 16) {
+                                failedFlag.set(true)
+                                return@submit
+                            }
                             val iv = ByteArray(16)
-                            val ivHex = manifest.keyIvHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
+                            val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
                             if (ivHex.length == 32) {
                                 for (b in 0 until 16) iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
                             } else {
-                                var sVal = manifest.mediaSequence + idx
+                                var sVal = seg.seqNum
                                 for (b in 15 downTo 8) {
                                     iv[b] = (sVal and 0xFFL).toByte()
                                     sVal = sVal ushr 8
                                 }
                             }
-                            runCatching {
+                            val decOk = runCatching {
                                 val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
                                 cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                                cipher.doFinal(raw)
-                            }.getOrNull()
-                        } else raw
-                        if (finalBytes == null || finalBytes.isEmpty()) return@submit
-                        results[idx] = finalBytes
-                        downloadedCount.incrementAndGet()
+                                javax.crypto.CipherInputStream(rawFile.inputStream(), cipher).use { cis ->
+                                    sf.outputStream().use { out ->
+                                        val buf = ByteArray(16 * 1024)
+                                        while (true) {
+                                            val n = cis.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                        }
+                                    }
+                                }
+                                sf.exists() && sf.length() > 0L
+                            }.getOrDefault(false)
+                            runCatching { rawFile.delete() }
+                            if (!decOk) {
+                                failedFlag.set(true)
+                                return@submit
+                            }
+                        } else {
+                            if (!rawFile.renameTo(sf)) {
+                                rawFile.copyTo(sf, overwrite = true)
+                                runCatching { rawFile.delete() }
+                            }
+                        }
+                        when (val check = MpegTsValidator.validateFullSegmentFile(sf)) {
+                            is MpegTsValidator.FullValidationResult.Valid -> {
+                                segFiles[idx] = sf to check.syncOffset
+                                val doneNow = downloadedCount.incrementAndGet()
+                                onSegmentProgress?.invoke(doneNow, segs.size)
+                            }
+                            is MpegTsValidator.FullValidationResult.Invalid -> {
+                                runCatching { sf.delete() }
+                                failedFlag.set(true)
+                            }
+                        }
+                    } finally {
+                        runCatching { if (rawFile.exists()) rawFile.delete() }
                     }
                 }
-                futures.forEach { runCatching { it.get() } }
-            } finally {
-                pool.shutdownNow()
             }
-            val okCount = downloadedCount.get()
-            if (okCount != totalSegs || results.any { it == null || it.isEmpty() }) {
-                logger.log("MKV", "Captured audio '${manifest.name}' rejected: incomplete track ($okCount/$totalSegs segments succeeded)", isError = true)
-                return false
-            }
-            destFile.outputStream().buffered(64 * 1024).use { out ->
-                for (buf in results) {
-                    if (buf != null && buf.isNotEmpty()) out.write(buf)
+            for (f in futures) {
+                while (!f.isDone) {
+                    if (isGenSuperseded() || Thread.currentThread().isInterrupted) {
+                        failedFlag.set(true)
+                        futures.forEach { it.cancel(true) }
+                        break
+                    }
+                    try {
+                        f.get(250L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        break
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        continue
+                    } catch (_: Throwable) {
+                        break
+                    }
                 }
             }
-            logger.log("MKV", "Downloaded captured audio '${manifest.name}' ($okCount/$totalSegs segs, ${destFile.length() / (1024 * 1024)} MB)")
+        } finally {
+            pool.shutdownNow()
+        }
+        val okCount = downloadedCount.get()
+        if (failedFlag.get() || okCount != segs.size || segFiles.any { it == null }) {
+            logger.log("MKV", "Audio '$trackLabel' rejected: incomplete or invalid TS ($okCount/${segs.size} segments succeeded)", isError = true)
+            return false
+        }
+        val tmpOut = File(destFile.parentFile, "${destFile.name}.tmp")
+        return try {
+            tmpOut.outputStream().buffered(64 * 1024).use { out ->
+                val copyBuf = ByteArray(32 * 1024)
+                for (entry in segFiles) {
+                    val (sf, syncOffset) = entry!!
+                    FileInputStream(sf).use { fis ->
+                        var skipped = 0L
+                        while (skipped < syncOffset.toLong()) {
+                            val n = fis.skip(syncOffset.toLong() - skipped)
+                            if (n <= 0L) {
+                                if (fis.read() < 0) break
+                                skipped++
+                            } else skipped += n
+                        }
+                        while (true) {
+                            val r = fis.read(copyBuf)
+                            if (r <= 0) break
+                            out.write(copyBuf, 0, r)
+                        }
+                    }
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            if (!tmpOut.renameTo(destFile)) {
+                tmpOut.copyTo(destFile, overwrite = true)
+                tmpOut.delete()
+            }
+            logger.log("MKV", "Downloaded & TS-verified audio '$trackLabel' ($okCount/${segs.size} segs, ${destFile.length() / (1024 * 1024)} MB)")
             destFile.length() > 16 * 1024L
+        } catch (_: Throwable) {
+            runCatching { tmpOut.delete() }
+            false
+        } finally {
+            runCatching { tmpDir.deleteRecursively() }
+        }
+    }
+
+    private fun downloadCapturedAudioManifestToTs(
+        manifest: CapturedAudioTrackManifest,
+        destFile: File,
+        epDir: File,
+        episodeKey: String = "",
+        originatingGen: Long = 0L
+    ): Boolean {
+        return runCatching {
+            val preloadedKey: ByteArray? = manifest.keyB64?.let { b64 ->
+                runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT).takeIf { it.size == 16 } }.getOrNull()
+            }
+            val method = if (!manifest.keyUrl.isNullOrBlank() || preloadedKey != null) "AES-128" else "NONE"
+            val specs = manifest.segmentUrls.mapIndexed { idx, segUrl ->
+                StreamingAudioSegSpec(segUrl, manifest.mediaSequence + idx, method, manifest.keyUrl, manifest.keyIvHex)
+            }
+            downloadAudioSegmentsToTsStreaming(
+                trackLabel = manifest.name,
+                renditionId = AudioCaptureUtils.computeStableRenditionId("", manifest.language, manifest.trackUrl),
+                referer = manifest.referer,
+                segs = specs,
+                destFile = destFile,
+                epDir = epDir,
+                episodeKey = episodeKey,
+                originatingGen = originatingGen,
+                preloadedKey = preloadedKey,
+                preloadedKeyUri = manifest.keyUrl
+            )
         }.getOrDefault(false)
     }
 
     private fun downloadSecondaryAudioRenditionToTs(
         rend: HlsAudioRendition,
         destFile: File,
-        epDir: File? = null
+        epDir: File? = null,
+        episodeKey: String = "",
+        originatingGen: Long = 0L,
+        onSegmentProgress: ((Int, Int) -> Unit)? = null
     ): Boolean {
         return runCatching {
-            val chromeUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            val originHdr = rend.referer?.let { ref ->
-                runCatching {
-                    val u = URI(ref)
-                    if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else null
-                }.getOrNull()
-            }
-            fun headersFor(targetUrl: String): Map<String, String> = buildMap {
-                put("User-Agent", chromeUa)
+            val headers = buildMap {
+                put("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
                 put("Accept", "*/*")
                 if (!rend.referer.isNullOrBlank()) put("Referer", rend.referer)
-                if (!originHdr.isNullOrBlank()) put("Origin", originHdr)
-                val ck = runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
-                if (!ck.isNullOrBlank()) put("Cookie", ck)
             }
-            val plBytes = downloadBytes(rend.uri, headersFor(rend.uri))
-            if (plBytes == null) {
+            val plBytes = downloadBytes(rend.uri, headers) ?: run {
                 logger.log("MKV", "Secondary audio playlist fetch failed for '${rend.name}'", isError = true)
                 return false
             }
@@ -2103,8 +2496,7 @@ class HlsPrefetchEngine(
             var curKeyUri: String? = null
             var curKeyIv: String? = null
             var curMethod = "NONE"
-            data class SegSpec(val url: String, val seqNum: Long, val method: String, val keyUri: String?, val ivHex: String?)
-            val segs = mutableListOf<SegSpec>()
+            val segs = mutableListOf<StreamingAudioSegSpec>()
             for (rawLine in plText.lineSequence()) {
                 val line = rawLine.trim()
                 if (line.isEmpty()) continue
@@ -2144,7 +2536,7 @@ class HlsPrefetchEngine(
                     }
                     !line.startsWith("#") -> {
                         val segUrl = runCatching { baseUri.resolve(line).toString() }.getOrNull() ?: continue
-                        segs.add(SegSpec(segUrl, seq++, curMethod, curKeyUri, curKeyIv))
+                        segs.add(StreamingAudioSegSpec(segUrl, seq++, curMethod, curKeyUri, curKeyIv))
                     }
                 }
             }
@@ -2152,91 +2544,17 @@ class HlsPrefetchEngine(
                 logger.log("MKV", "Secondary audio playlist had 0 segments for '${rend.name}'", isError = true)
                 return false
             }
-            val keyCache = ConcurrentHashMap<String, ByteArray>()
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
-            val downloadedCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
-            val results = arrayOfNulls<ByteArray>(segs.size)
-            try {
-                val futures = segs.mapIndexed { idx, seg ->
-                    pool.submit {
-                        var raw: ByteArray? = null
-                        for (attempt in 0 until 3) {
-                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
-                            raw = downloadBytes(seg.url, headersFor(seg.url))
-                            if (raw != null && raw.isNotEmpty()) break
-                        }
-                        if (raw == null || raw.isEmpty()) {
-                            failedCount.incrementAndGet()
-                            return@submit
-                        }
-                        val finalBytes: ByteArray? = when (seg.method) {
-                            "NONE" -> raw
-                            "AES-128" -> {
-                                val keyUrl = seg.keyUri
-                                if (keyUrl.isNullOrBlank()) {
-                                    null
-                                } else {
-                                    val keyBytes = keyCache.computeIfAbsent(keyUrl) { kUrl ->
-                                        var fetched: ByteArray? = null
-                                        for (attempt in 0 until 3) {
-                                            if (attempt > 0) runCatching { Thread.sleep(350L * attempt) }
-                                            fetched = downloadBytes(kUrl, headersFor(kUrl))?.takeIf { it.size == 16 }
-                                            if (fetched != null) break
-                                        }
-                                        fetched ?: ByteArray(0)
-                                    }
-                                    if (keyBytes.size != 16) {
-                                        null
-                                    } else {
-                                        val iv = ByteArray(16)
-                                        val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
-                                        if (ivHex.length == 32) {
-                                            for (b in 0 until 16) {
-                                                iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
-                                            }
-                                        } else {
-                                            var sVal = seg.seqNum
-                                            for (b in 15 downTo 8) {
-                                                iv[b] = (sVal and 0xFFL).toByte()
-                                                sVal = sVal ushr 8
-                                            }
-                                        }
-                                        // Strict decryption: NEVER silently write undecrypted ciphertext
-                                        runCatching {
-                                            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                                            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                                            cipher.doFinal(raw)
-                                        }.getOrNull()
-                                    }
-                                }
-                            }
-                            else -> null
-                        }
-                        if (finalBytes == null || finalBytes.isEmpty()) {
-                            failedCount.incrementAndGet()
-                            return@submit
-                        }
-                        results[idx] = finalBytes
-                        downloadedCount.incrementAndGet()
-                    }
-                }
-                futures.forEach { runCatching { it.get() } }
-            } finally {
-                pool.shutdownNow()
-            }
-            val okCount = downloadedCount.get()
-            if (okCount != segs.size || failedCount.get() > 0 || results.any { it == null || it.isEmpty() }) {
-                logger.log("MKV", "Secondary audio '${rend.name}' rejected: incomplete track ($okCount/${segs.size} segments succeeded, ${failedCount.get()} failed)", isError = true)
-                return false
-            }
-            destFile.outputStream().buffered(64 * 1024).use { out ->
-                for (buf in results) {
-                    if (buf != null && buf.isNotEmpty()) out.write(buf)
-                }
-            }
-            logger.log("MKV", "Downloaded secondary audio track '${rend.name}' ($okCount/${segs.size} segs, ${destFile.length() / (1024 * 1024)} MB)")
-            destFile.length() > 16 * 1024L
+            downloadAudioSegmentsToTsStreaming(
+                trackLabel = rend.name,
+                renditionId = AudioCaptureUtils.computeStableRenditionId("", rend.language, rend.uri),
+                referer = rend.referer,
+                segs = segs,
+                destFile = destFile,
+                epDir = epDir,
+                episodeKey = episodeKey,
+                originatingGen = originatingGen,
+                onSegmentProgress = onSegmentProgress
+            )
         }.getOrDefault(false)
     }
 
@@ -2273,7 +2591,7 @@ class HlsPrefetchEngine(
         val validInventoryRends = inventory?.renditions
             ?.filter { it.captureStatus != RenditionCaptureStatus.SKIPPED_INVALID_URI }
             .orEmpty()
-        val expectedRenditionIds = if (downloadAllAudio && validInventoryRends.isNotEmpty()) {
+        val expectedRenditionIds = if (effectiveDownloadAllAudio(cleanKey) && validInventoryRends.isNotEmpty()) {
             validInventoryRends.map { it.renditionId }.toSet()
         } else if (inventory?.primaryRenditionId != null) {
             setOf(inventory.primaryRenditionId)
@@ -2332,13 +2650,16 @@ class HlsPrefetchEngine(
             }.ifEmpty { details.subtitles.take(1) }
             else -> details.subtitles
         }
-        val subs = filteredSubs.map {
-            MkvPacker.SubtitleInput(
-                label = it.label,
-                file = it.file,
-                isAss = it.file.extension.equals("ass", ignoreCase = true)
-            )
-        }
+        // MkvPacker natively muxes text subtitles (.ass/.vtt/.srt); PGS .sup tracks stay in subs/ + subs_manifest.json for libmpv sidecar loading.
+        val subs = filteredSubs
+            .filterNot { it.file.extension.equals("sup", ignoreCase = true) }
+            .map {
+                MkvPacker.SubtitleInput(
+                    label = it.label,
+                    file = it.file,
+                    isAss = it.file.extension.equals("ass", ignoreCase = true)
+                )
+            }
         var resolvedIntroStart = details.introStartSec ?: -1.0
         var resolvedIntroEnd = details.introEndSec ?: -1.0
         var resolvedOutroStart = details.outroStartSec ?: -1.0
@@ -2438,13 +2759,17 @@ class HlsPrefetchEngine(
                 offlineEngine.updateStageProgress(cleanKey, baseAudioFrac, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                 val outFile = File(epDir, "audio_extra_${idx + 1}.ts")
                 val v2 = v2ManifestsById[rec.renditionId]
-                val (ok, reason) = if (v2 != null) {
-                    downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir) { done, tot ->
-                        if (done == tot || done % 8 == 0) {
-                            val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
-                            offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
-                        }
+                val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+                val emitSmoothAudioProgress: (Int, Int) -> Unit = { done, tot ->
+                    val now = System.currentTimeMillis()
+                    val prev = lastEmitMs.get()
+                    if (done == tot || (now - prev >= 150L && lastEmitMs.compareAndSet(prev, now))) {
+                        val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
+                        offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                     }
+                }
+                val (ok, reason) = if (v2 != null) {
+                    downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                 } else {
                     val persistedRends = audioRenditionsByEpisode[cleanKey].orEmpty()
                         .ifEmpty { loadPersistedAudioRenditions(cleanKey) }
@@ -2452,7 +2777,7 @@ class HlsPrefetchEngine(
                         ?: persistedRends.firstOrNull { !it.referer.isNullOrBlank() }?.referer
                         ?: episodeMetaByKey[cleanKey]?.watchUrl?.takeIf { it.startsWith("http", true) }
                     val legacyRend = HlsAudioRendition(rec.name, rec.language, rec.uri, false, resolvedReferer)
-                    val okLegacy = downloadSecondaryAudioRenditionToTs(legacyRend, outFile, epDir)
+                    val okLegacy = downloadSecondaryAudioRenditionToTs(legacyRend, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                     okLegacy to (if (okLegacy) "OK" else (rec.failureReason ?: "Secondary manifest missing and fallback fetch failed"))
                 }
                 if (ok && outFile.exists() && outFile.length() > 8 * 1024L) {
@@ -2496,15 +2821,19 @@ class HlsPrefetchEngine(
                     val outFile = File(epDir, "audio_extra_${idx + 1}.ts")
                     val rid = AudioCaptureUtils.computeStableRenditionId("", rend.language, rend.uri)
                     val v2 = v2List.firstOrNull { it.renditionId == rid || it.trackUrl == rend.uri }
-                    val (ok, reason) = if (v2 != null) {
-                        downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir) { done, tot ->
-                            if (done == tot || done % 8 == 0) {
-                                val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
-                                offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
-                            }
+                    val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+                    val emitSmoothAudioProgress: (Int, Int) -> Unit = { done, tot ->
+                        val now = System.currentTimeMillis()
+                        val prev = lastEmitMs.get()
+                        if (done == tot || (now - prev >= 150L && lastEmitMs.compareAndSet(prev, now))) {
+                            val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
+                            offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                         }
+                    }
+                    val (ok, reason) = if (v2 != null) {
+                        downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                     } else {
-                        val okL = downloadSecondaryAudioRenditionToTs(rend, outFile, epDir)
+                        val okL = downloadSecondaryAudioRenditionToTs(rend, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                         okL to (if (okL) "OK" else "Secondary audio download failed")
                     }
                     if (ok && outFile.exists() && outFile.length() > 8 * 1024L) {
@@ -2538,22 +2867,25 @@ class HlsPrefetchEngine(
         val epFontsDir = File(epDir, "fonts")
         val extMpvFontsDir = File(appContext.filesDir, "mpv/fonts")
         val fontAttachments = runCatching {
-            val epFonts = epFontsDir.listFiles()
-                ?.filter { f ->
-                    f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) &&
-                        (f.extension.equals("ttf", ignoreCase = true) || f.extension.equals("otf", ignoreCase = true))
-                }
-                .orEmpty()
+            val isSupportedFont = { f: File ->
+                f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) && (
+                    f.extension.equals("ttf", ignoreCase = true) ||
+                        f.extension.equals("otf", ignoreCase = true) ||
+                        f.extension.equals("woff", ignoreCase = true) ||
+                        f.extension.equals("woff2", ignoreCase = true)
+                    )
+            }
+            val epFonts = epFontsDir.listFiles()?.filter(isSupportedFont).orEmpty()
             val sourceFiles = epFonts.ifEmpty {
-                extMpvFontsDir.listFiles()
-                    ?.filter { f ->
-                        f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) &&
-                            (f.extension.equals("ttf", ignoreCase = true) || f.extension.equals("otf", ignoreCase = true))
-                    }
-                    .orEmpty()
+                extMpvFontsDir.listFiles()?.filter(isSupportedFont).orEmpty()
             }
             sourceFiles.map { f ->
-                val mime = if (f.extension.equals("otf", ignoreCase = true)) "application/vnd.ms-opentype" else "application/x-truetype-font"
+                val mime = when (f.extension.lowercase(Locale.US)) {
+                    "otf" -> "application/vnd.ms-opentype"
+                    "woff" -> "font/woff"
+                    "woff2" -> "font/woff2"
+                    else -> "application/x-truetype-font"
+                }
                 MkvPacker.AttachmentInput(f.name, mime, f)
             }
         }.getOrDefault(emptyList())
@@ -2819,7 +3151,9 @@ class HlsPrefetchEngine(
         runCatching { File(metadataDir, "ep_${epHash}_extras.json").delete() }
         runCatching { File(metadataDir, "ep_${epHash}_resume.txt").delete() }
         metadataDir.listFiles { _, name -> name.startsWith("ep_${epHash}_sub_") }?.forEach { runCatching { it.delete() } }
-        if (deletedSlug.isNotBlank() && episodeMetaByKey.values.none { it.slug.equals(deletedSlug, ignoreCase = true) }) {
+        val hasOtherEpForSlug = episodeMetaByKey.values.any { it.slug.equals(deletedSlug, ignoreCase = true) } ||
+            offlineEngine.getEpisodes().any { it.slug.equals(deletedSlug, ignoreCase = true) }
+        if (deletedSlug.isNotBlank() && !hasOtherEpForSlug) {
             runCatching { File(metadataDir, "anime_${cacheKey(deletedSlug).take(24)}_meta.json").delete() }
         }
         synchronized(indexLock) { saveIndexLocked() }
@@ -2842,7 +3176,8 @@ class HlsPrefetchEngine(
         mediaSequence: Long = 0L,
         hasDiscontinuity: Boolean = false,
         normalizedManifest: NormalizedTrackManifest? = null,
-        originatingGeneration: Long = 0L
+        originatingGeneration: Long = 0L,
+        userExplicitBuffer: Boolean = false
     ) {
         if (urls.isEmpty()) return
         val epKey = episodeKey?.trim().orEmpty().ifBlank { if (fromBackground) "" else activeEpisodeKey }
@@ -2892,7 +3227,7 @@ class HlsPrefetchEngine(
                 resolvedGen
             }
             if (forceFull) pinnedEpisodes.add(epKey)
-            cancelPrefetchJobsForEpisode(epKey)
+            cancelAllEngine1Prefetches()
             logger.hlsPlaylists.incrementAndGet()
             if (normalizedManifest != null) {
                 offlineEngine.enqueueNormalizedTrack(
@@ -2917,44 +3252,36 @@ class HlsPrefetchEngine(
             return
         }
 
-        // Engine 1: Temporary FastStream online buffer only
+        // On-demand Buffer firewall: Engine 1 NEVER auto-prefetches during normal watching.
+        // It only runs when the user explicitly taps the watch-page Buffer button, and yields
+        // completely whenever any Engine 2 offline download is active.
+        if (!userExplicitBuffer) {
+            return
+        }
+        if (alreadyPackedMedia || currentOwner != DownloadOwner.NONE || offlineEngine.hasAnyActiveDownload() || (epKey.isNotBlank() && offlineEngine.isEpisodeActivelyDownloading(epKey))) {
+            return
+        }
+
+        // Engine 1: Session-only full-episode on-demand buffer (isolated from Offline Downloads)
+        if (!hasEnoughDiskSpace(300L)) {
+            logger.log("HLS", "ON_DEMAND_BUFFER skipped: less than 300 MB free device storage", isError = true)
+            return
+        }
+        val prevBufEp = activeBufferEpisodeKey
+        if (epKey.isNotBlank() && prevBufEp.isNotBlank() && prevBufEp != epKey) {
+            cancelAllEngine1Prefetches()
+            clearSessionBufferInternal()
+        }
+        if (epKey.isNotBlank()) activeBufferEpisodeKey = epKey
+
         val effectiveStart = startIndex
         val safeStart = effectiveStart.coerceIn(0, (urls.size - 1).coerceAtLeast(0))
         val remaining = urls.subList(safeStart, urls.size)
 
-        val batch: List<String> = when {
-            forceFull || isPinnedEp || preloadMode == SitePrefs.PRELOAD_FULL -> remaining
-            preloadMode == SitePrefs.PRELOAD_HALF -> {
-                val halfCount = ((urls.size + 1) / 2).coerceAtLeast(10)
-                remaining.take(halfCount)
-            }
-            else -> {
-                val targetSecs = manualSeconds.coerceIn(10, 3600).toDouble()
-                if (durations != null && durations.size == urls.size) {
-                    val out = ArrayList<String>()
-                    var acc = 0.0
-                    for (i in safeStart until urls.size) {
-                        out.add(urls[i])
-                        acc += durations[i].coerceAtLeast(2.0)
-                        if (acc >= targetSecs) break
-                    }
-                    out
-                } else {
-                    val estCount = (targetSecs / 5.0).toInt().coerceIn(8, remaining.size)
-                    remaining.take(estCount)
-                }
-            }
-        }
-
         logger.hlsPlaylists.incrementAndGet()
-        val modeLabel = if (forceFull) "FULL" else preloadMode.uppercase()
-        // Engine 1 (FastStream online buffer) is strictly isolated from Offline Downloads:
-        // never mark offline episodes as isDownloading, and respect the user's selected preload mode
-        // (Manual / Half Ep / Full Ep) bounded safely by the configured Max MB cache limit.
-        val maxSegsForBudget = (maxCacheBytes / (2L * 1024L * 1024L)).toInt().coerceAtLeast(12)
-        val targetBatch = batch.take(maxSegsForBudget)
+        val targetBatch = remaining
         val trackTag = if (isAudioTrack) "AUDIO" else "VIDEO"
-        logger.log("HLS", "LEVEL_LOADED ($modeLabel/$trackTag): buffering ${targetBatch.size}/${urls.size} segments${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
+        logger.log("HLS", "ON_DEMAND_BUFFER ($trackTag): buffering full remaining ${targetBatch.size}/${urls.size} segments from #$safeStart${if (keyUrl.isNotBlank()) " [AES-128]" else ""}")
         val batchDurs = if (durations != null && durations.size == urls.size) {
             durations.subList(safeStart, (safeStart + targetBatch.size).coerceAtMost(durations.size))
         } else emptyList()
@@ -2992,7 +3319,10 @@ class HlsPrefetchEngine(
             ?.value
 
         if (path.endsWith(".m3u8") || lowerUrl.contains(".m3u8")) {
-            return handlePlaylist(url, request.requestHeaders, origin, effectiveEpKey, originatingGeneration)
+            // Never hijack live .m3u8 playlists during normal foreground watching (preserves CDN cookies,
+            // headers, and redirects so online playback never fails with TypeError: Failed to fetch).
+            if (!fromBackground) return null
+            return handlePlaylist(url, request.requestHeaders, origin, effectiveEpKey, originatingGeneration, fromBackground)
         }
 
         // Fast-path skip for static page assets & API calls (avoids SHA-256 + disk stat on 95% of requests!)
@@ -3001,7 +3331,8 @@ class HlsPrefetchEngine(
             if (effectiveEpKey.isNotBlank()) cacheSubtitleUrlForEpisode(effectiveEpKey, url, ref)
             return null
         }
-        if (isNonHlsStaticPath(path)) return null
+        val reqHost = request.url?.host?.lowercase() ?: ""
+        if (isNonHlsStaticPath(path) || isKnownSiteOrImageHost(reqHost)) return null
         if (metaByKey.isEmpty() && inFlight.isEmpty()) return null
 
         // 1. Exact URL key hit (check in-memory index BEFORE touching disk!)
@@ -3026,11 +3357,11 @@ class HlsPrefetchEngine(
             }
         }
 
-        // 3. Await in-flight prefetch with bounded 1.2s timeout
+        // 3. Await in-flight prefetch with tight 350ms cap so WebView's IO thread never stalls
         val pending = inFlight[exactKey]
         if (pending != null) {
             val file = runCatching {
-                runBlocking { withTimeoutOrNull(INFLIGHT_AWAIT_MS) { pending.await() } }
+                runBlocking { withTimeoutOrNull(minOf(INFLIGHT_AWAIT_MS, 350L)) { pending.await() } }
             }.getOrNull()
             if (file != null && file.exists() && file.length() > 0L) {
                 return serveHit(file, path, origin)
@@ -3054,7 +3385,8 @@ class HlsPrefetchEngine(
         headers: Map<String, String>?,
         origin: String?,
         effectiveEpKey: String,
-        originatingGeneration: Long
+        originatingGeneration: Long,
+        fromBackground: Boolean = false
     ): WebResourceResponse? {
         val bytes = downloadBytes(url, headers) ?: return null
         val text = bytes.toString(Charsets.UTF_8)
@@ -3089,57 +3421,8 @@ class HlsPrefetchEngine(
             }
         }
 
-        if (text.contains("#EXTINF", ignoreCase = true)) {
-            val baseUri = runCatching { URI(url) }.getOrNull()
-            if (baseUri != null) {
-                val epKeyNow = effectiveEpKey
-                val isPinnedNow = epKeyNow.isNotBlank() && pinnedEpisodes.contains(epKeyNow)
-                val limit = if (isPinnedNow) 2000 else 40
-                val segEntries = mutableListOf<Pair<String, Double>>()
-                var pendingDur = 6.0
-                var detectedKeyUrl = ""
-                var detectedKeyIv = ""
-                for (rawLine in text.lineSequence()) {
-                    val line = rawLine.trim()
-                    if (line.isEmpty()) continue
-                    if (line.startsWith("#EXT-X-KEY:", ignoreCase = true) && line.contains("AES-128", ignoreCase = true)) {
-                        val uriM = Regex("URI=\"([^\"]+)\"").find(line)
-                        val rawKeyUri = uriM?.groupValues?.getOrNull(1).orEmpty()
-                        if (rawKeyUri.isNotBlank()) {
-                            detectedKeyUrl = runCatching { baseUri.resolve(rawKeyUri).toString() }.getOrDefault(rawKeyUri)
-                        }
-                        val ivM = Regex("IV=(0x[0-9a-fA-F]+)").find(line)
-                        detectedKeyIv = ivM?.groupValues?.getOrNull(1).orEmpty()
-                    } else if (line.startsWith("#EXTINF:", ignoreCase = true)) {
-                        val durStr = line.substringAfter(":").substringBefore(",").trim()
-                        pendingDur = durStr.toDoubleOrNull()?.coerceIn(0.5, 60.0) ?: 6.0
-                    } else if (!line.startsWith("#")) {
-                        val resolved = runCatching { baseUri.resolve(line).toString() }.getOrNull()
-                        if (resolved != null) {
-                            segEntries.add(resolved to pendingDur)
-                            pendingDur = 6.0
-                            if (segEntries.size >= limit) break
-                        }
-                    }
-                }
-
-                if (segEntries.isNotEmpty()) {
-                    logger.hlsPlaylists.incrementAndGet()
-                    logger.log("HLS", "Playlist parsed: prefetching ${segEntries.size} segments (pinned=$isPinnedNow${if (detectedKeyUrl.isNotBlank()) ", AES-128" else ""})")
-                    schedulePrefetch(
-                        urls = segEntries.map { it.first },
-                        headers = headers,
-                        episodeKey = epKeyNow,
-                        totalEpisodeSegs = segEntries.size,
-                        durations = segEntries.map { it.second },
-                        isAudioTrack = false,
-                        keyUrl = detectedKeyUrl,
-                        keyIvHex = detectedKeyIv,
-                        originatingGeneration = originatingGeneration
-                    )
-                }
-            }
-        }
+        // Automatic Engine 1 playlist prefetching is intentionally disabled to save bandwidth.
+        // Online buffering only starts when the user explicitly taps the watch-page Buffer button.
 
         return WebResourceResponse(
             "application/vnd.apple.mpegurl",
@@ -3323,8 +3606,9 @@ class HlsPrefetchEngine(
 
                     val out = File(playlistsDir, "${epHash}${suffix}.m3u8")
                     // Never overwrite a fuller saved playlist with a shorter mid-episode slice!
-                    val existingSegCount = if (out.exists()) out.readLines().count { it.startsWith("https://offline.reanimex.local/seg/") } else 0
-                    if (existingSegCount > segmentUrls.size && out.readText(Charsets.UTF_8).contains("#EXT-X-KEY:", ignoreCase = true)) {
+                    val existingText = if (out.exists()) out.readText(Charsets.UTF_8) else ""
+                    val existingSegCount = if (existingText.isNotEmpty()) existingText.lineSequence().count { it.startsWith("https://offline.reanimex.local/seg/") } else 0
+                    if (existingSegCount > segmentUrls.size && existingText.contains("#EXT-X-KEY:", ignoreCase = true)) {
                         return@synchronized
                     }
                     val maxDur = (durations.maxOrNull()?.let { kotlin.math.ceil(it).toInt() } ?: 10).coerceAtLeast(10)
@@ -3366,6 +3650,11 @@ class HlsPrefetchEngine(
         if (cancelled > 0) {
             logger.log("HLS", "Cancelled $cancelled Engine 1 prefetch jobs for $epKey")
         }
+    }
+
+    fun cancelAllEngine1Prefetches() {
+        val allKeys = activeEpisodeJobs.keys.toList()
+        allKeys.forEach { cancelPrefetchJobsForEpisode(it) }
     }
 
     private fun cancelOtherEpisodePrefetches(keepEpKey: String) {
@@ -3425,16 +3714,38 @@ class HlsPrefetchEngine(
         val safeHeaders = headers?.toMap() ?: emptyMap()
         val epPinned = episodeKey.isNotBlank() && pinnedEpisodes.contains(episodeKey)
 
+        val trackDisp = if (isAudioTrack) audioBufferDispatcher else videoBufferDispatcher
+        val fullListForRatio = if (!fullPlaylistUrls.isNullOrEmpty()) fullPlaylistUrls else urls
+        val fullTotal = fullListForRatio.size.coerceAtLeast(1)
+        val preCachedPrefix = if (!isAudioTrack && fullListForRatio.size > urls.size) {
+            val batchSet = urls.toHashSet()
+            fullListForRatio.count { seg -> !batchSet.contains(seg) && File(cacheDir, cacheKey(seg)).let { it.exists() && it.length() > 0L } }
+        } else 0
+        val batchDone = java.util.concurrent.atomic.AtomicInteger(preCachedPrefix)
+        val emitBufferTick = {
+            if (!isAudioTrack && episodeKey.isNotBlank()) {
+                val done = batchDone.incrementAndGet()
+                val ratio = (done.toFloat() / fullTotal.toFloat()).coerceIn(0f, 1f)
+                val now = System.currentTimeMillis()
+                val prev = lastProgressEmitMs[episodeKey] ?: 0L
+                if (ratio >= 0.999f || now - prev >= 220L) {
+                    lastProgressEmitMs[episodeKey] = now
+                    onEpisodeProgressChanged?.invoke(episodeKey, ratio)
+                }
+            }
+        }
+
         urls.forEach { segUrl ->
             val key = cacheKey(segUrl)
             val target = File(cacheDir, key)
             if (target.exists() && target.length() > 0L) {
                 registerMeta(key, episodeKey, extractSegmentName(segUrl), target.length(), epPinned)
+                emitBufferTick()
                 return@forEach
             }
             if (inFlight.containsKey(key)) return@forEach
 
-            val deferred = scope.async {
+            val deferred = scope.async(trackDisp) {
                 val tmp = File(cacheDir, "$key.tmp")
                 try {
                     val written = downloadToFile(segUrl, safeHeaders, tmp, MAX_SEGMENT_BYTES)
@@ -3448,6 +3759,7 @@ class HlsPrefetchEngine(
                     }
                     registerMeta(key, episodeKey, extractSegmentName(segUrl), written, epPinned)
                     logger.hlsPrefetched.incrementAndGet()
+                    emitBufferTick()
                     target
                 } catch (_: Throwable) {
                     runCatching { tmp.delete() }
@@ -3478,7 +3790,7 @@ class HlsPrefetchEngine(
         if (episodeKey.isNotBlank() && segName.isNotBlank()) {
             keyByEpisodeSeg["$episodeKey|$segName"] = key
         }
-        scheduleIndexSave()
+        // Session-only buffer is wiped on app restart/close, so skip cache_index.json disk writes.
     }
 
     private fun scheduleIndexSave() {
@@ -3499,10 +3811,7 @@ class HlsPrefetchEngine(
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
         saveIndexJob?.cancel()
-        if (indexDirty) {
-            indexDirty = false
-            synchronized(indexLock) { saveIndexLocked() }
-        }
+        clearSessionBufferInternal()
         scope.coroutineContext[Job]?.cancel()
     }
 
@@ -3660,6 +3969,17 @@ class HlsPrefetchEngine(
         else -> "application/octet-stream"
     }
 
+    private fun isKnownSiteOrImageHost(host: String): Boolean {
+        if (host.isEmpty()) return false
+        return host == "reanime.cz" || host.endsWith(".reanime.cz") ||
+            host == "reanime.to" || host.endsWith(".reanime.to") ||
+            host == "reanime.wtf" || host.endsWith(".reanime.wtf") ||
+            host == "s4.anilist.co" || host == "img.anili.st" ||
+            host == "image.tmdb.org" || host == "wsrv.nl" ||
+            host == "cdn.myanimelist.net" || host == "media.kitsu.io" ||
+            host.endsWith(".anilist.co") || host.endsWith(".tmdb.org")
+    }
+
     private fun isNonHlsStaticPath(path: String): Boolean {
         if (path.startsWith("/api/") || path.startsWith("/_app/")) return true
         return path.endsWith(".css") ||
@@ -3686,59 +4006,66 @@ class HlsPrefetchEngine(
         return if (scopedParent.isNotEmpty()) "$scopedParent/$name" else name
     }
 
-    private fun sweepExpiredAndTrim() {
-        val allFiles = cacheDir.listFiles() ?: return
-        val nowTs = System.currentTimeMillis()
-        allFiles.filter { it.isFile && it.name.endsWith(".tmp") && (nowTs - it.lastModified() > 10L * 60L * 1000L) }
-            .forEach { runCatching { it.delete() } }
+    private val sweepLock = Any()
+    private val lastSweepAtMs = java.util.concurrent.atomic.AtomicLong(0L)
 
-        val files = allFiles.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
+    private fun sweepExpiredAndTrim(force: Boolean = false) {
+        val nowCheck = System.currentTimeMillis()
+        if (!force && nowCheck - lastSweepAtMs.get() < 30_000L) return
+        synchronized(sweepLock) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastSweepAtMs.get() < 30_000L) return
+            lastSweepAtMs.set(now)
+            val allFiles = cacheDir.listFiles() ?: return@synchronized
+            allFiles.filter { it.isFile && it.name.endsWith(".tmp") && (now - it.lastModified() > 10L * 60L * 1000L) }
+                .forEach { runCatching { it.delete() } }
 
-        val now = System.currentTimeMillis()
-        val maxAgeMs = if (retentionDays > 0) retentionDays.toLong() * 24L * 60L * 60L * 1000L else Long.MAX_VALUE
-        var indexChanged = false
+            val files = allFiles.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
+            val maxAgeMs = if (retentionDays > 0) retentionDays.toLong() * 24L * 60L * 60L * 1000L else Long.MAX_VALUE
+            var indexChanged = false
 
-        // 1. Delete expired UNPINNED files
-        if (retentionDays > 0) {
-            for (f in files) {
-                val meta = metaByKey[f.name]
-                val isPinned = meta?.pinned == true || (meta != null && pinnedEpisodes.contains(meta.episodeKey))
-                if (isPinned) continue
-                val savedAt = meta?.savedAt ?: f.lastModified()
-                if (now - savedAt > maxAgeMs) {
+            // 1. Delete expired UNPINNED files
+            val keptFiles = ArrayList<File>(files.size)
+            if (retentionDays > 0) {
+                for (f in files) {
+                    val meta = metaByKey[f.name]
+                    val isPinned = meta?.pinned == true || (meta != null && pinnedEpisodes.contains(meta.episodeKey))
+                    if (!isPinned && now - (meta?.savedAt ?: f.lastModified()) > maxAgeMs && f.delete()) {
+                        removeMeta(f.name)
+                        indexChanged = true
+                    } else {
+                        keptFiles.add(f)
+                    }
+                }
+            } else {
+                keptFiles.addAll(files)
+            }
+
+            // 2. Enforce manual cache size limit (evict oldest UNPINNED files first)
+            var total = keptFiles.sumOf { it.length() }
+            val targetBytes = (maxCacheBytes * 0.85).toLong()
+            if (total > maxCacheBytes) {
+                val activeBufEp = activeBufferEpisodeKey
+                val unpinned = keptFiles.filter { f ->
+                    val m = metaByKey[f.name]
+                    val isActiveBuf = activeBufEp.isNotBlank() && m?.episodeKey == activeBufEp
+                    !isActiveBuf && !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
+                }.sortedBy { it.lastModified() }
+
+                for (f in unpinned) {
+                    if (total <= targetBytes) break
+                    val len = f.length()
                     if (f.delete()) {
+                        total -= len
                         removeMeta(f.name)
                         indexChanged = true
                     }
                 }
             }
-        }
 
-        // 2. Enforce manual cache size limit (evict oldest UNPINNED files first)
-        val remaining = cacheDir.listFiles()
-            ?.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
-            ?: return
-        var total = remaining.sumOf { it.length() }
-        val targetBytes = (maxCacheBytes * 0.85).toLong()
-        if (total > maxCacheBytes) {
-            val unpinned = remaining.filter { f ->
-                val m = metaByKey[f.name]
-                !(m?.pinned == true || (m != null && pinnedEpisodes.contains(m.episodeKey)))
-            }.sortedBy { it.lastModified() }
-
-            for (f in unpinned) {
-                if (total <= targetBytes) break
-                val len = f.length()
-                if (f.delete()) {
-                    total -= len
-                    removeMeta(f.name)
-                    indexChanged = true
-                }
+            if (indexChanged) {
+                synchronized(indexLock) { saveIndexLocked() }
             }
-        }
-
-        if (indexChanged) {
-            synchronized(indexLock) { saveIndexLocked() }
         }
     }
 
@@ -3754,6 +4081,19 @@ class HlsPrefetchEngine(
             ?.filter { it.isFile && it.name != indexFile.name && !it.name.endsWith(".tmp") }
             ?.sumOf { it.length() }
             ?: 0L
+    }
+
+    private fun clearSessionBufferInternal() {
+        runCatching {
+            activeBufferEpisodeKey = ""
+            metaByKey.clear()
+            keyByEpisodeSeg.clear()
+            lastProgressEmitMs.clear()
+            cacheDir.listFiles()?.forEach { f ->
+                runCatching { if (f.isDirectory) f.deleteRecursively() else f.delete() }
+            }
+            indexDirty = false
+        }
     }
 
     fun clearCache(includePinned: Boolean = false) {
@@ -3919,7 +4259,7 @@ class HlsPrefetchEngine(
     }
 
     companion object {
-        private const val PARALLEL_WORKERS = 6
+        private const val PARALLEL_WORKERS = 16
         private const val INFLIGHT_AWAIT_MS = 250L
         private const val MAX_PLAYLIST_BYTES = 4L * 1024L * 1024L
         private const val MAX_SEGMENT_BYTES = 0L // Unlimited per-segment; guarded dynamically by free disk space
@@ -3991,7 +4331,8 @@ class HlsPrefetchEngine(
         ep: String = "",
         preferredQuality: String = SitePrefs.DL_QUALITY_AUTO,
         subsMode: String = SitePrefs.DL_SUBS_ALL,
-        generation: Long = 0L
+        generation: Long = 0L,
+        onHlsResolved: (() -> Long)? = null
     ): Result<Unit> = runCatching {
         val cleanKey = episodeKey.trim()
         require(cleanKey.isNotBlank()) { "Blank episodeKey" }
@@ -4076,7 +4417,8 @@ class HlsPrefetchEngine(
             if (!ck.isNullOrBlank()) directHeaders["Cookie"] = ck
         }
 
-        if (generation > 0L && !offlineEngine.isGenerationCurrent(cleanKey, generation)) error("Download generation $generation superseded for $cleanKey")
+        var effectiveGen = generation
+        if (effectiveGen > 0L && !offlineEngine.isGenerationCurrent(cleanKey, effectiveGen)) error("Download generation $effectiveGen superseded for $cleanKey")
         val initialKind = AniyomiMatcherRules.classifyStreamType(resolved.streamType, url)
         val resolvedKind = if (initialKind == ExtensionStreamType.UNKNOWN) {
             probeStreamType(url, directHeaders)
@@ -4085,14 +4427,20 @@ class HlsPrefetchEngine(
         }
         when (resolvedKind) {
             ExtensionStreamType.DIRECT_FILE -> {
-                offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = generation)
-                onPlaylistQueued?.invoke(cleanKey, generation)
+                cancelAllEngine1Prefetches()
+                offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = effectiveGen)
+                onPlaylistQueued?.invoke(cleanKey, effectiveGen)
                 return@runCatching
             }
             ExtensionStreamType.UNKNOWN -> {
                 error("Unable to classify extension stream type for $url (probe inconclusive)")
             }
-            ExtensionStreamType.HLS -> { /* proceed to HLS pipeline below */ }
+            ExtensionStreamType.HLS -> {
+                // Transfer ownership to EXTENSION_HLS immediately before fetching playlists
+                // and adopt the newly promoted generation so OfflineDownloadEngine stays in lockstep.
+                val promotedGen = onHlsResolved?.invoke() ?: effectiveGen
+                if (promotedGen > 0L) effectiveGen = promotedGen
+            }
         }
 
         fun headersWithCookies(targetUrl: String): Map<String, String> {
@@ -4104,23 +4452,13 @@ class HlsPrefetchEngine(
             return out
         }
 
-        fun fetchText(targetUrl: String): String {
+        suspend fun fetchText(targetUrl: String): String {
             val hdrs = headersWithCookies(targetUrl)
-            val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", hdrs["User-Agent"] ?: "Mozilla/5.0")
-                hdrs.forEach { (k, v) ->
-                    if (!k.equals("User-Agent", ignoreCase = true)) setRequestProperty(k, v)
-                }
-            }
-            return try {
-                if (conn.responseCode !in 200..299) error("Playlist HTTP ${conn.responseCode}")
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
-            }
+            return MediaHttpClient.fetchText(
+                url = targetUrl,
+                headers = hdrs,
+                allowLocalTest = offlineEngine.allowLocalTestUrls
+            ).getOrThrow()
         }
 
         var mediaUrl = url
@@ -4194,7 +4532,7 @@ class HlsPrefetchEngine(
             } ?: collectedAudioRenditions.firstOrNull { it.isDefault } ?: collectedAudioRenditions.first()
             audioUrl = primaryRend.uri
         }
-        if (downloadAllAudio && !resolved.alternateAudioVideoUrl.isNullOrBlank()) {
+        if (effectiveDownloadAllAudio(cleanKey) && !resolved.alternateAudioVideoUrl.isNullOrBlank()) {
             runCatching {
                 val altUrl = resolved.alternateAudioVideoUrl
                 val altLabel = resolved.alternateAudioLabel ?: if (epLangHint == "dub") "Japanese" else "English"
@@ -4253,20 +4591,22 @@ class HlsPrefetchEngine(
             isAudioTrack = false
         ).getOrThrow()
 
-        offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), generation)
-        if (!audioUrl.isNullOrBlank()) {
-            runCatching {
-                val audioText = fetchText(audioUrl!!)
-                val audioManifest = HlsPlaylistParser.parseMediaPlaylist(
-                    text = audioText,
-                    baseUrl = audioUrl!!,
-                    episodeKey = cleanKey,
-                    isAudioTrack = true
-                ).getOrThrow()
-                offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), generation)
-            }
+        val audioManifest = if (!audioUrl.isNullOrBlank()) {
+            val audioText = fetchText(audioUrl!!)
+            HlsPlaylistParser.parseMediaPlaylist(
+                text = audioText,
+                baseUrl = audioUrl!!,
+                episodeKey = cleanKey,
+                isAudioTrack = true
+            ).getOrThrow()
+        } else null
+
+        cancelAllEngine1Prefetches()
+        offlineEngine.enqueueNormalizedTrack(videoManifest, headersWithCookies(mediaUrl), effectiveGen)
+        if (audioManifest != null) {
+            offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), effectiveGen)
         }
-        onPlaylistQueued?.invoke(cleanKey, generation)
+        onPlaylistQueued?.invoke(cleanKey, effectiveGen)
         logger.log("EXT", "Enqueued Aniyomi HLS stream for $cleanKey (${videoManifest.segments.size} segments)")
     }.onFailure { if (it is CancellationException) throw it }
 

@@ -5,6 +5,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Lightweight, dependency-free URL validator for Engine 2 media downloads.
@@ -22,6 +23,23 @@ import java.util.Locale
  * not provide complete protection against time-of-check/time-of-use DNS rebinding attacks.
  */
 object MediaUrlValidator {
+
+    private val registeredExtensionLoopbackPorts = ConcurrentHashMap.newKeySet<Int>()
+
+    fun registerExtensionLoopbackPort(port: Int) {
+        if (port > 0) registeredExtensionLoopbackPorts.add(port)
+    }
+
+    fun unregisterExtensionLoopbackPort(port: Int) {
+        if (port > 0) registeredExtensionLoopbackPorts.remove(port)
+    }
+
+    fun clearExtensionLoopbackPorts() {
+        registeredExtensionLoopbackPorts.clear()
+    }
+
+    fun isRegisteredExtensionLoopbackPort(port: Int): Boolean =
+        port > 0 && registeredExtensionLoopbackPorts.contains(port)
 
     fun validate(
         rawUrl: String,
@@ -91,10 +109,10 @@ object MediaUrlValidator {
     fun isLocalExtensionProxy(uri: URI): Boolean {
         val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
         val rawHost = uri.host?.trim()?.lowercase(Locale.US).orEmpty()
-        return scheme == "http" &&
-            (rawHost == "localhost" || rawHost == "127.0.0.1") &&
-            uri.port > 0 &&
-            uri.rawPath?.startsWith("/_kp/") == true
+        if (scheme != "http") return false
+        if (rawHost != "localhost" && rawHost != "127.0.0.1") return false
+        if (uri.port <= 0) return false
+        return uri.rawPath?.startsWith("/_kp/") == true || registeredExtensionLoopbackPorts.contains(uri.port)
     }
 
     fun isSameOrigin(a: URI, b: URI): Boolean {

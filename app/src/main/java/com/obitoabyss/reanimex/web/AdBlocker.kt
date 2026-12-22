@@ -10,6 +10,10 @@ import java.util.concurrent.Executors
 class AdBlocker(context: Context) {
     @Volatile
     private var blockedHosts: Set<String> = emptySet()
+    @Volatile
+    private var cachedRawActiveDomain: String = ""
+    @Volatile
+    private var cachedNormalizedActiveDomain: String = ""
 
     init {
         val appCtx = context.applicationContext
@@ -41,7 +45,14 @@ class AdBlocker(context: Context) {
         val hosts = blockedHosts
         if (hosts.isEmpty()) return false
         val host = uri.host?.lowercase() ?: return false
-        val normalizedActive = SitePrefs.extractHost(activeDomain)
+        val normalizedActive = if (activeDomain == cachedRawActiveDomain && cachedNormalizedActiveDomain.isNotEmpty()) {
+            cachedNormalizedActiveDomain
+        } else {
+            val extracted = SitePrefs.extractHost(activeDomain)
+            cachedRawActiveDomain = activeDomain
+            cachedNormalizedActiveDomain = extracted
+            extracted
+        }
 
         if (host == normalizedActive || host.endsWith(".$normalizedActive")) return false
         if (ALWAYS_ALLOWED_EXACT.contains(host)) return false
@@ -60,6 +71,14 @@ class AdBlocker(context: Context) {
         while (current.contains(".")) {
             if (hosts.contains(current)) return true
             current = current.substringAfter(".")
+        }
+
+        // Strict third-party ad-script / popunder / VAST URL-path rules (never applied to main frame or allowlisted hosts)
+        if (!isMainFrame) {
+            val fullPath = (uri.encodedPath ?: "").lowercase()
+            if (fullPath.isNotEmpty() && BLOCKED_PATH_TOKENS.any { fullPath.contains(it) }) {
+                return true
+            }
         }
         return false
     }
@@ -101,6 +120,28 @@ class AdBlocker(context: Context) {
             "cdn.myanimelist.net",
             "image.tmdb.org",
             "wsrv.nl"
+        )
+
+        private val BLOCKED_PATH_TOKENS = listOf(
+            "/popunder",
+            "/popads",
+            "/popcash",
+            "/vast.xml",
+            "/ima3.js",
+            "/pagead/",
+            "/adsbygoogle",
+            "/gpt/pubads",
+            "/prebid",
+            "/adserver/",
+            "/exoclick",
+            "/adsterra",
+            "/propellerads",
+            "/monetag",
+            "/hilltopads",
+            "/clickadu",
+            "/admaven",
+            "/banner-ad",
+            "/inpagepush"
         )
 
         private val ALWAYS_ALLOWED_SUFFIXES = setOf(
