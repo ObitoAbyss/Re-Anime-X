@@ -63,36 +63,36 @@ enum class DownloadSpeedTier(
         workerValue = 4,
         label = "Normal",
         videoWorkers = 4,
-        audioWorkers = 2,
-        description = "4 video + 2 audio workers · Battery & data friendly"
+        audioWorkers = 4,
+        description = "4 video + 4 audio workers · Battery & data friendly"
     ),
     FAST(
         workerValue = 8,
         label = "Fast",
         videoWorkers = 8,
-        audioWorkers = 3,
-        description = "8 video + 3 audio workers · Balanced everyday speed"
+        audioWorkers = 6,
+        description = "8 video + 6 audio workers · Balanced everyday speed"
     ),
     MAX(
         workerValue = 12,
         label = "Max",
         videoWorkers = 12,
-        audioWorkers = 4,
-        description = "12 video + 4 audio workers · Fast Wi-Fi & 5G"
+        audioWorkers = 8,
+        description = "12 video + 8 audio workers · Fast Wi-Fi & 5G"
     ),
     TURBO(
         workerValue = 16,
         label = "Turbo",
         videoWorkers = 16,
-        audioWorkers = 4,
-        description = "16 video + 4 audio workers · High-speed parallel"
+        audioWorkers = 12,
+        description = "16 video + 12 audio workers · High-speed parallel"
     ),
     TURBO_MAX(
         workerValue = 20,
         label = "Turbo Max",
         videoWorkers = 20,
-        audioWorkers = 6,
-        description = "20 video + 6 audio workers · Maximum speed (some servers may rate-limit)"
+        audioWorkers = 16,
+        description = "20 video + 16 audio workers · Maximum speed (some servers may rate-limit)"
     );
 
     fun workersForTrack(isAudioTrack: Boolean, usesLocalExtProxy: Boolean): Int {

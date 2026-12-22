@@ -17,20 +17,20 @@ class DownloadSpeedTierTest {
     @Test
     fun separatesVideoAndAudioWorkerBudgets() {
         assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = false, usesLocalExtProxy = false))
-        assertEquals(2, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
+        assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
 
         assertEquals(12, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = false))
-        assertEquals(4, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
+        assertEquals(8, DownloadSpeedTier.MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
 
         assertEquals(20, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = false))
-        assertEquals(6, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
+        assertEquals(16, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = false))
     }
 
     @Test
     fun honorsFullSpeedTierForLocalExtensionProxyTracks() {
         assertEquals(20, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
-        assertEquals(6, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+        assertEquals(16, DownloadSpeedTier.TURBO_MAX.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
         assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = false, usesLocalExtProxy = true))
-        assertEquals(2, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
+        assertEquals(4, DownloadSpeedTier.NORMAL.workersForTrack(isAudioTrack = true, usesLocalExtProxy = true))
     }
 }

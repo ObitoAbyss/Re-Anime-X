@@ -50,6 +50,7 @@ import com.obitoabyss.reanimex.ui.captureViewRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.captureWindowBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReConfirmDialog
 import com.obitoabyss.reanimex.ui.ReGlassDialog
+import com.obitoabyss.reanimex.ui.QualityUnavailableSheet
 import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReDivider
 import com.obitoabyss.reanimex.ui.ActiveMpvPipBridge
@@ -733,6 +734,12 @@ class MainActivity : FragmentActivity() {
         deferredByWifi = false
         queueDeferReasonState.value = null
         val next = downloadQueueManager.nextPendingItem() ?: return
+        if (hlsPrefetchEngine.offlineEngine.isEpisodePlayable(next.episodeKey)) {
+            downloadQueueManager.markStatus(next.episodeKey, DownloadStatus.COMPLETED)
+            pushDownloadsJsonAsync(force = true)
+            mainHandler.postDelayed({ drainPersistentDownloadQueue() }, 150L)
+            return
+        }
         if (next.downloadAllAudioOverride != null || !next.defaultAudioLangOverride.isNullOrBlank()) {
             hlsPrefetchEngine.setEpisodeAudioOverrides(next.episodeKey, next.downloadAllAudioOverride, next.defaultAudioLangOverride)
         }
@@ -867,6 +874,7 @@ class MainActivity : FragmentActivity() {
                             options = resolved.availableQualityOptions,
                             decision = decision
                         )
+                        debugLogger.log("EXT", "Opening quality picker for $cleanKey (want=$requestedQualLabel, options=${resolved.availableQualityOptions.size})")
                         mainHandler.post { pendingQualityPromptState.value = prompt }
                         try {
                             decision.await()
@@ -3943,150 +3951,32 @@ class MainActivity : FragmentActivity() {
 
         val activeQualityPrompt = pendingQualityPromptState.value
         if (activeQualityPrompt != null) {
-            var applyToBatch by remember(activeQualityPrompt.episodeKey) { mutableStateOf(false) }
             val hasMoreQueued = downloadQueueManager.queueState.value.count { it.status == DownloadStatus.QUEUED } > 0
+            val navBarBottomDp = with(LocalDensity.current) { WindowInsets.navigationBars.getBottom(this).toDp() }
             CompositionLocalProvider(
                 LocalBlurUiEnabled provides blurUiActive,
                 LocalSheetBackdropBitmap provides sheetBackdropBitmap
             ) {
-                ReGlassDialog(
-                    onDismissRequest = {
+                QualityUnavailableSheet(
+                    episodeKey = activeQualityPrompt.episodeKey,
+                    title = activeQualityPrompt.title,
+                    ep = activeQualityPrompt.ep,
+                    requestedQuality = activeQualityPrompt.requestedQuality,
+                    options = activeQualityPrompt.options,
+                    hasMoreQueued = hasMoreQueued,
+                    bottomInsetDp = navBarBottomDp,
+                    onSelect = { opt, applyToBatch ->
+                        if (applyToBatch) {
+                            autoAcceptFallbackUntilMs = System.currentTimeMillis() + 10 * 60_000L
+                        }
+                        activeQualityPrompt.decision.complete(opt)
+                        pendingQualityPromptState.value = null
+                    },
+                    onDismiss = {
                         activeQualityPrompt.decision.complete(null)
                         pendingQualityPromptState.value = null
                     }
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = null,
-                                tint = LimeAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${activeQualityPrompt.requestedQuality} Unavailable",
-                                    color = TextPrimary,
-                                    fontSize = 15.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${activeQualityPrompt.title} · Ep ${activeQualityPrompt.ep}",
-                                    color = TextMuted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "${activeQualityPrompt.reason} Choose another available quality to continue:",
-                            color = TextMuted,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp
-                        )
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            activeQualityPrompt.options.forEach { opt ->
-                                val tag = buildString {
-                                    append(opt.resolution?.let { "${it}p" } ?: opt.quality.ifBlank { "Best" })
-                                    if (opt.streamType == com.obitoabyss.reanimex.web.ExtensionStreamType.DIRECT_FILE) {
-                                        append(" · Direct MKV")
-                                    } else {
-                                        append(" · HLS")
-                                    }
-                                }
-                                Surface(
-                                    onClick = {
-                                        if (applyToBatch) {
-                                            autoAcceptFallbackUntilMs = System.currentTimeMillis() + 10 * 60_000L
-                                        }
-                                        activeQualityPrompt.decision.complete(opt)
-                                        pendingQualityPromptState.value = null
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = LimeAccent.copy(alpha = 0.14f),
-                                    border = BorderStroke(1.dp, LimeAccent.copy(alpha = 0.45f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            color = LimeAccent,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Download",
-                                            color = TextPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (hasMoreQueued) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { applyToBatch = !applyToBatch }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (applyToBatch) LimeAccent else Color.Transparent)
-                                        .border(1.5.dp, if (applyToBatch) LimeAccent else TextMuted, RoundedCornerShape(4.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (applyToBatch) {
-                                        Text("✓", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                Text(
-                                    text = "Auto-use closest available for remaining queued episodes",
-                                    color = TextMuted,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    activeQualityPrompt.decision.complete(null)
-                                    pendingQualityPromptState.value = null
-                                }
-                            ) {
-                                Text("Cancel", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
 

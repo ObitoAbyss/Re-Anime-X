@@ -2225,7 +2225,8 @@ class HlsPrefetchEngine(
         episodeKey: String = "",
         originatingGen: Long = 0L,
         preloadedKey: ByteArray? = null,
-        preloadedKeyUri: String? = null
+        preloadedKeyUri: String? = null,
+        onSegmentProgress: ((Int, Int) -> Unit)? = null
     ): Boolean {
         if (segs.isEmpty()) return false
         val cleanEpKey = episodeKey.trim()
@@ -2361,7 +2362,8 @@ class HlsPrefetchEngine(
                         when (val check = MpegTsValidator.validateFullSegmentFile(sf)) {
                             is MpegTsValidator.FullValidationResult.Valid -> {
                                 segFiles[idx] = sf to check.syncOffset
-                                downloadedCount.incrementAndGet()
+                                val doneNow = downloadedCount.incrementAndGet()
+                                onSegmentProgress?.invoke(doneNow, segs.size)
                             }
                             is MpegTsValidator.FullValidationResult.Invalid -> {
                                 runCatching { sf.delete() }
@@ -2471,7 +2473,8 @@ class HlsPrefetchEngine(
         destFile: File,
         epDir: File? = null,
         episodeKey: String = "",
-        originatingGen: Long = 0L
+        originatingGen: Long = 0L,
+        onSegmentProgress: ((Int, Int) -> Unit)? = null
     ): Boolean {
         return runCatching {
             val headers = buildMap {
@@ -2549,7 +2552,8 @@ class HlsPrefetchEngine(
                 destFile = destFile,
                 epDir = epDir,
                 episodeKey = episodeKey,
-                originatingGen = originatingGen
+                originatingGen = originatingGen,
+                onSegmentProgress = onSegmentProgress
             )
         }.getOrDefault(false)
     }
@@ -2755,13 +2759,17 @@ class HlsPrefetchEngine(
                 offlineEngine.updateStageProgress(cleanKey, baseAudioFrac, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                 val outFile = File(epDir, "audio_extra_${idx + 1}.ts")
                 val v2 = v2ManifestsById[rec.renditionId]
-                val (ok, reason) = if (v2 != null) {
-                    downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen) { done, tot ->
-                        if (done == tot || done % 8 == 0) {
-                            val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
-                            offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
-                        }
+                val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+                val emitSmoothAudioProgress: (Int, Int) -> Unit = { done, tot ->
+                    val now = System.currentTimeMillis()
+                    val prev = lastEmitMs.get()
+                    if (done == tot || (now - prev >= 150L && lastEmitMs.compareAndSet(prev, now))) {
+                        val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
+                        offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                     }
+                }
+                val (ok, reason) = if (v2 != null) {
+                    downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                 } else {
                     val persistedRends = audioRenditionsByEpisode[cleanKey].orEmpty()
                         .ifEmpty { loadPersistedAudioRenditions(cleanKey) }
@@ -2769,7 +2777,7 @@ class HlsPrefetchEngine(
                         ?: persistedRends.firstOrNull { !it.referer.isNullOrBlank() }?.referer
                         ?: episodeMetaByKey[cleanKey]?.watchUrl?.takeIf { it.startsWith("http", true) }
                     val legacyRend = HlsAudioRendition(rec.name, rec.language, rec.uri, false, resolvedReferer)
-                    val okLegacy = downloadSecondaryAudioRenditionToTs(legacyRend, outFile, epDir, cleanKey, originatingGen)
+                    val okLegacy = downloadSecondaryAudioRenditionToTs(legacyRend, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                     okLegacy to (if (okLegacy) "OK" else (rec.failureReason ?: "Secondary manifest missing and fallback fetch failed"))
                 }
                 if (ok && outFile.exists() && outFile.length() > 8 * 1024L) {
@@ -2813,15 +2821,19 @@ class HlsPrefetchEngine(
                     val outFile = File(epDir, "audio_extra_${idx + 1}.ts")
                     val rid = AudioCaptureUtils.computeStableRenditionId("", rend.language, rend.uri)
                     val v2 = v2List.firstOrNull { it.renditionId == rid || it.trackUrl == rend.uri }
-                    val (ok, reason) = if (v2 != null) {
-                        downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen) { done, tot ->
-                            if (done == tot || done % 8 == 0) {
-                                val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
-                                offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
-                            }
+                    val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+                    val emitSmoothAudioProgress: (Int, Int) -> Unit = { done, tot ->
+                        val now = System.currentTimeMillis()
+                        val prev = lastEmitMs.get()
+                        if (done == tot || (now - prev >= 150L && lastEmitMs.compareAndSet(prev, now))) {
+                            val p = baseAudioFrac + spanAudioFrac * (done.toFloat() / tot.coerceAtLeast(1).toFloat())
+                            offlineEngine.updateStageProgress(cleanKey, p, trackStageLabel, DownloadStatus.DOWNLOADING, originatingGen)
                         }
+                    }
+                    val (ok, reason) = if (v2 != null) {
+                        downloadCapturedAudioManifestV2ToTs(v2, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                     } else {
-                        val okL = downloadSecondaryAudioRenditionToTs(rend, outFile, epDir, cleanKey, originatingGen)
+                        val okL = downloadSecondaryAudioRenditionToTs(rend, outFile, epDir, cleanKey, originatingGen, emitSmoothAudioProgress)
                         okL to (if (okL) "OK" else "Secondary audio download failed")
                     }
                     if (ok && outFile.exists() && outFile.length() > 8 * 1024L) {
