@@ -26,8 +26,10 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
@@ -51,6 +53,27 @@ object MediaHttpClient {
     const val MAX_REDIRECTS = 5
     internal const val MIN_RESUME_SEGMENT_BYTES = 256L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000L
+    private const val MAX_RATE_LIMIT_EXTRA_RETRIES = 3
+    private val hostRateLimitUntilMs = ConcurrentHashMap<String, AtomicLong>()
+
+    private fun hostKeyFor(url: String): String? =
+        runCatching { URI(url).host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } }.getOrNull()
+
+    private fun recordHostRateLimitCooldown(host: String?, cooldownMs: Long) {
+        if (host == null || cooldownMs <= 0L) return
+        val until = System.currentTimeMillis() + cooldownMs.coerceAtMost(MAX_RETRY_AFTER_MS)
+        val slot = hostRateLimitUntilMs.computeIfAbsent(host) { AtomicLong(0L) }
+        slot.updateAndGet { prev -> maxOf(prev, until) }
+    }
+
+    private suspend fun awaitHostRateLimitCooldown(host: String?) {
+        if (host == null) return
+        val until = hostRateLimitUntilMs[host]?.get() ?: return
+        val remaining = until - System.currentTimeMillis()
+        if (remaining > 0L) {
+            delay(remaining.coerceAtMost(MAX_RETRY_AFTER_MS) + Random.nextLong(50L, 300L))
+        }
+    }
     private const val READ_TIMEOUT_MS = 20_000L
     private const val WRITE_TIMEOUT_MS = 15_000L
     private const val MAX_RETRY_AFTER_MS = 10_000L
@@ -193,12 +216,16 @@ object MediaHttpClient {
         maxBytes: Long,
         maxRetries: Int = 5
     ): FetchResult {
-        val totalAttempts = maxRetries.coerceAtLeast(1)
+        val baseAttempts = maxRetries.coerceAtLeast(1)
         var lastResult: FetchResult = FetchResult.IoError("No attempts executed")
         var supportsRangeResume = req.byteRangeStart == null && req.byteRangeEnd == null
+        val reqHost = hostKeyFor(req.url)
+        var attempt = 0
+        var rateLimitBonusLeft = MAX_RATE_LIMIT_EXTRA_RETRIES
 
-        for (attempt in 0 until totalAttempts) {
+        while (attempt < baseAttempts) {
             currentCoroutineContext().ensureActive()
+            awaitHostRateLimitCooldown(reqHost)
             val resumeLen = if (supportsRangeResume && dest.exists() && dest.length() >= MIN_RESUME_SEGMENT_BYTES) {
                 dest.length()
             } else {
@@ -217,28 +244,40 @@ object MediaHttpClient {
                     if (wasOptimisticResume416) {
                         supportsRangeResume = false
                         runCatching { dest.delete() }
-                        if (attempt < totalAttempts - 1) {
+                        if (attempt < baseAttempts - 1) {
                             lastResult = res
+                            attempt++
                             continue
                         }
                     }
-                    if (res.isPermanent || attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                    val isRateLimited = res.statusCode == 429
+                    val hasMoreAttempts = !res.isPermanent && (attempt < baseAttempts - 1 || (isRateLimited && rateLimitBonusLeft > 0))
+                    if (!hasMoreAttempts || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
                         runCatching { dest.delete() }
                     }
-                    if (res.isPermanent || attempt == totalAttempts - 1) return res
+                    if (!hasMoreAttempts) return res
                     val waitMs = res.retryAfterMs?.coerceIn(250L, MAX_RETRY_AFTER_MS)
-                        ?: if (res.statusCode == 429) rateLimitBackoffDelayMs(attempt)
+                        ?: if (isRateLimited) rateLimitBackoffDelayMs(attempt)
                         else backoffDelayMs(attempt)
+                    if (isRateLimited) {
+                        recordHostRateLimitCooldown(reqHost, waitMs)
+                    }
                     delay(waitMs)
                     lastResult = res
+                    if (isRateLimited && attempt >= baseAttempts - 1 && rateLimitBonusLeft > 0) {
+                        rateLimitBonusLeft--
+                    } else {
+                        attempt++
+                    }
                 }
                 is FetchResult.IoError -> {
-                    if (attempt == totalAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
+                    if (attempt == baseAttempts - 1 || !supportsRangeResume || dest.length() < MIN_RESUME_SEGMENT_BYTES) {
                         runCatching { dest.delete() }
                     }
-                    if (attempt == totalAttempts - 1) return res
+                    if (attempt == baseAttempts - 1) return res
                     delay(backoffDelayMs(attempt))
                     lastResult = res
+                    attempt++
                 }
             }
         }

@@ -43,7 +43,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicReference
 /**
  * Playback target returned for an offline episode.
@@ -287,6 +289,16 @@ class OfflineDownloadEngine(
 
     @Volatile var enableExperimentalFmp4: Boolean = false
     @Volatile var configuredWorkerCount: Int = 12
+    private val episodeNetworkSemaphores = ConcurrentHashMap<String, Pair<Int, Semaphore>>()
+
+    private fun getEpisodeNetworkSemaphore(cleanKey: String, maxPermits: Int): Semaphore {
+        val cap = maxPermits.coerceAtLeast(1)
+        val existing = episodeNetworkSemaphores[cleanKey]
+        if (existing != null && existing.first == cap) return existing.second
+        val created = cap to Semaphore(cap)
+        episodeNetworkSemaphores[cleanKey] = created
+        return created.second
+    }
 
     fun cleanupOrphanedParts() {
         scope.launch(Dispatchers.IO) {
@@ -1257,6 +1269,7 @@ class OfflineDownloadEngine(
             isAudioTrack = manifest.isAudioTrack,
             usesLocalExtProxy = usesLocalExtProxy
         )
+        val episodeNetSem = getEpisodeNetworkSemaphore(cleanKey, speedTier.workerValue)
         val workerCount = minOf(desiredWorkers, (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 5, MIN_AHEAD_CHUNKS)
         val activeWorkerCount = AtomicInteger(workerCount)
@@ -1303,7 +1316,9 @@ class OfflineDownloadEngine(
                             recordNetworkBytes(delta)
                         }
                     )
-                    val res = fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 5)
+                    val res = episodeNetSem.withPermit {
+                        fetchToFileWithOptionalProxyFallback(req, tmpFile, MAX_SEGMENT_BYTES, maxRetries = 5)
+                    }
                     if (res !is MediaHttpClient.FetchResult.Success) {
                         val discarded = attemptBytes.getAndSet(0L)
                         if (discarded > 0L) {
@@ -1629,6 +1644,7 @@ class OfflineDownloadEngine(
         val initCacheLock = Mutex()
         val speedTier = DownloadSpeedTier.fromWorkerCount(configuredWorkerCount)
         val desiredWorkers = speedTier.workersForTrack(isAudioTrack = manifest.isAudioTrack, usesLocalExtProxy = false)
+        val episodeNetSem = getEpisodeNetworkSemaphore(cleanKey, speedTier.workerValue)
         val workerCount = minOf(desiredWorkers, totalSegs.coerceAtLeast(1))
         val initFilesBySeg = arrayOfNulls<File>(totalSegs)
         val fragFilesBySeg = arrayOfNulls<File>(totalSegs)
@@ -1713,7 +1729,9 @@ class OfflineDownloadEngine(
                             callTimeoutMs = 90_000L,
                             onBytesRead = { delta -> recordFmp4NetworkBytes(delta) }
                         )
-                        val fetchRes = fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 5)
+                        val fetchRes = episodeNetSem.withPermit {
+                            fetchToFileWithOptionalProxyFallback(req, tmpFrag, MAX_SEGMENT_BYTES, maxRetries = 5)
+                        }
                         if (fetchRes !is MediaHttpClient.FetchResult.Success) {
                             runCatching { tmpFrag.delete() }
                             segmentFailures[idx] = "fMP4 fragment #$idx fetch failed: $fetchRes"
@@ -2509,6 +2527,7 @@ class OfflineDownloadEngine(
     fun cancelDownload(episodeKey: String) {
         val clean = episodeKey.trim()
         if (clean.isBlank()) return
+        episodeNetworkSemaphores.remove(clean)
         val dir = existingEpisodeDirFor(clean)
         var jobsToCancel: List<Job> = emptyList()
         var deleteIncompleteDir = false

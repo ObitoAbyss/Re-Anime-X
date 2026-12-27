@@ -88,8 +88,7 @@ object AniyomiExtensionUpdater {
                 runCatching { tmp.delete() }
                 error("Downloaded file is not a valid APK archive")
             }
-            // Verify the exact reviewed APK before it can enter the sandbox.
-            val integrity = ExtensionIntegrity.verifyApk(tmp, remote.pkg, remote.code)
+            val integrity = ExtensionIntegrity.verifyApk(context, tmp, remote.pkg, remote.code)
             if (integrity.isFailure) {
                 runCatching { tmp.delete() }
                 integrity.getOrThrow()
@@ -211,8 +210,7 @@ object AniyomiExtensionUpdater {
             } finally {
                 conn.disconnect()
             }
-            // Do not leave an unapproved APK in the cache for an external installer either.
-            val integrity = ExtensionIntegrity.verifyApk(tmp, remote.pkg, remote.code)
+            val integrity = ExtensionIntegrity.verifyApk(context, tmp, remote.pkg, remote.code)
             if (integrity.isFailure) {
                 runCatching { tmp.delete() }
                 integrity.getOrThrow()

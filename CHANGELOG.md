@@ -2,6 +2,15 @@
 
 All updates and improvements to **Re:anime X**, written simply.
 
+## v1.2.1
+
+### Security
+- **Cryptographic Extension Integrity Verification:** Re:anime X now verifies every Helper (Aniyomi extension) APK before installation and again right before class loading using Android's APK Signature Scheme v2/v3 certificate verification (`GET_SIGNING_CERTIFICATES` on Android 9+, with an exact full-file SHA-256 fallback on Android < 9), package-name allowlisting, read-only locking prior to verification, HTTPS-only extension downloads, and strict `AnimeSource`/`AnimeSourceFactory` entry-class validation. Unsigned, tampered, or unapproved APKs are blocked while official Yuzono helper updates continue working seamlessly. *(Reported by @alaughingpillow)*
+
+### Bug Fixes
+- **Built-in Quality-Unavailable Picker Parity:** When the Built-in downloader (including automatic fallback after Helper timeouts) encounters an episode that doesn't offer your requested resolution (such as `360p`), it now pauses and opens the **Quality-Unavailable** picker instead of silently downloading a different resolution—including on single-level streams. Also removed the 8-second wrong-level race fallback and fixed per-episode quality override forwarding on Direct → HLS handoffs.
+- **Prevented `HTTP 429` Rate-Limit Bursts on High Speed Tiers:** Video and primary audio tracks now share a single episode-wide worker cap matching your selected speed preset (max 20 concurrent requests on Turbo Max instead of 36), and all workers targeting a rate-limited CDN host now pause together during `HTTP 429` cooldown windows with extra retry headroom instead of burning out retries.
+
 ## v1.2.0
 
 ### Features

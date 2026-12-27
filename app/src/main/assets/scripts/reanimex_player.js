@@ -790,6 +790,15 @@
         });
         return;
       }
+      if (d.type === 'REANIMEX_BG_QUALITY_UNAVAILABLE' && Array.isArray(d.levels) && d.levels.length) {
+        const epKey = String(d.episodeKey || getWatchEpisodeKey() || '');
+        sendOriginScopedBridge('builtInQualityUnavailable', {
+          episodeKey: epKey,
+          requestedQuality: String(d.requestedQuality || ''),
+          levels: d.levels
+        });
+        return;
+      }
       if (d.type === 'REANIMEX_HLS_PREFETCH' && Array.isArray(d.urls) && d.urls.length) {
         const epKey = String(d.episodeKey || getWatchEpisodeKey() || '');
         if (!sendOriginScopedBridge('prefetchHls', Object.assign({
@@ -4034,6 +4043,35 @@
           let pendingHarvestAdvanceTimer = null;
           let advanceHarvestFn = null;
           let targetLevelIdx = -1;
+          let waitingQualityPicker = false;
+          let qualityUnavailableNotified = false;
+          const loadedLevelsByIdx = {};
+          const onBgQualitySelectMsg = (ev) => {
+            try {
+              if (destroyed || !baseCfg.isBackgroundDownloadOnly) return;
+              const msg = ev && ev.data;
+              if (!msg || typeof msg !== 'object' || msg.type !== 'REANIMEX_BG_SELECT_LEVEL') return;
+              const pickedIdx = Number(msg.levelIdx);
+              if (!Number.isInteger(pickedIdx) || pickedIdx < 0) return;
+              waitingQualityPicker = false;
+              targetLevelIdx = pickedIdx;
+              clearTrackedTimeout(targetLevelFallbackTimer);
+              targetLevelFallbackTimer = null;
+              inst.startLevel = pickedIdx;
+              inst.loadLevel = pickedIdx;
+              inst.currentLevel = pickedIdx;
+              inst.nextLevel = pickedIdx;
+              inst.autoLevelCapping = pickedIdx;
+              const cachedDet = loadedLevelsByIdx[pickedIdx];
+              if (cachedDet && !videoLevelSent) {
+                videoLevelSent = true;
+                sendFragmentsToKotlin(cachedDet, false);
+              }
+            } catch (_) {}
+          };
+          if (baseCfg.isBackgroundDownloadOnly) {
+            try { window.addEventListener('message', onBgQualitySelectMsg); } catch (_) {}
+          }
 
           const setTrackedTimeout = (fn, ms) => {
             const id = setTimeout(() => {
@@ -4510,18 +4548,20 @@
             inst.on(ev.LEVEL_LOADED, (_e, data) => {
               if (destroyed) return;
               const det = data && data.details;
-              if (baseCfg.isBackgroundDownloadOnly && (!manifestParsedSeen || (targetLevelIdx >= 0 && data && typeof data.level === 'number' && data.level !== targetLevelIdx))) {
-                fallbackVideoDetails = det || fallbackVideoDetails;
-                if (!videoLevelSent && targetLevelFallbackTimer === null && fallbackVideoDetails) {
-                  targetLevelFallbackTimer = setTrackedTimeout(() => {
-                    targetLevelFallbackTimer = null;
-                    if (!destroyed && !videoLevelSent && fallbackVideoDetails) {
-                      videoLevelSent = true;
-                      sendFragmentsToKotlin(fallbackVideoDetails, false);
-                    }
-                  }, 8000);
+              if (data && typeof data.level === 'number' && det) {
+                loadedLevelsByIdx[data.level] = det;
+              }
+              if (baseCfg.isBackgroundDownloadOnly) {
+                if (waitingQualityPicker) {
+                  return;
                 }
-                return;
+                if (!manifestParsedSeen) {
+                  fallbackVideoDetails = det || fallbackVideoDetails;
+                  return;
+                }
+                if (targetLevelIdx >= 0 && data && typeof data.level === 'number' && data.level !== targetLevelIdx) {
+                  return;
+                }
               }
               videoLevelSent = true;
               clearTrackedTimeout(targetLevelFallbackTimer);
@@ -4649,27 +4689,54 @@
                 const targetH = (wantQ && wantQ !== 'auto') ? parseInt(wantQ.replace(/p$/i, ''), 10) : NaN;
                 targetLevelIdx = -1;
                 // Preserve Hls.js adaptive ABR when quality is 'auto'; only pin on explicit numeric targetH
-                if (Number.isFinite(targetH) && targetH > 0 && Array.isArray(inst.levels) && inst.levels.length > 1) {
+                if (Number.isFinite(targetH) && targetH > 0 && Array.isArray(inst.levels) && inst.levels.length >= 1) {
                   const candidates = [];
                   inst.levels.forEach((lv, i) => {
                     const h = Number(lv && lv.height) || 0;
-                    if (h > 0) candidates.push({ idx: i, h });
+                    const w = Number(lv && lv.width) || 0;
+                    const bitrate = Number(lv && (lv.bitrate || lv.maxBitrate)) || 0;
+                    if (h > 0) candidates.push({ idx: i, h, w, bitrate });
                   });
-                  let chosen = candidates.find((c) => c.h === targetH) || null;
-                  if (!chosen) {
-                    const below = candidates.filter((c) => c.h <= targetH).sort((a, b) => b.h - a.h);
-                    chosen = below.length ? below[0] : candidates.slice().sort((a, b) => a.h - b.h)[0] || null;
-                  }
+                  let chosen = candidates.find((c) => c.h === targetH)
+                    || candidates.find((c) => Math.abs(c.h - targetH) <= 12)
+                    || null;
                   if (chosen && chosen.idx >= 0) {
+                    waitingQualityPicker = false;
                     targetLevelIdx = chosen.idx;
                     inst.startLevel = chosen.idx;
                     inst.loadLevel = chosen.idx;
                     inst.currentLevel = chosen.idx;
                     inst.nextLevel = chosen.idx;
                     inst.autoLevelCapping = chosen.idx;
+                    const cachedDet = loadedLevelsByIdx[chosen.idx];
+                    if (cachedDet && !videoLevelSent) {
+                      videoLevelSent = true;
+                      clearTrackedTimeout(targetLevelFallbackTimer);
+                      targetLevelFallbackTimer = null;
+                      sendFragmentsToKotlin(cachedDet, false);
+                    }
+                  } else if (candidates.length > 0 && !qualityUnavailableNotified) {
+                    waitingQualityPicker = true;
+                    qualityUnavailableNotified = true;
+                    clearTrackedTimeout(targetLevelFallbackTimer);
+                    targetLevelFallbackTimer = null;
+                    const reqLabel = wantQ.endsWith('p') ? wantQ : (targetH + 'p');
+                    if (window.top && window.top !== window.self) {
+                      window.top.postMessage({
+                        type: 'REANIMEX_BG_QUALITY_UNAVAILABLE',
+                        requestedQuality: reqLabel,
+                        levels: candidates
+                      }, '*');
+                    } else {
+                      sendOriginScopedBridge('builtInQualityUnavailable', {
+                        episodeKey: '',
+                        requestedQuality: reqLabel,
+                        levels: candidates
+                      });
+                    }
                   }
                 }
-                if (targetLevelIdx < 0 && !videoLevelSent && fallbackVideoDetails) {
+                if (!waitingQualityPicker && targetLevelIdx < 0 && !videoLevelSent && fallbackVideoDetails) {
                   videoLevelSent = true;
                   clearTrackedTimeout(targetLevelFallbackTimer);
                   targetLevelFallbackTimer = null;

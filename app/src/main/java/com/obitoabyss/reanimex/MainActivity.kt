@@ -265,6 +265,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.obitoabyss.reanimex.web.ExtensionStreamType
 
 
 private data class ActiveOfflineSession(
@@ -996,6 +997,7 @@ class MainActivity : FragmentActivity() {
                     posterUrl = qItem.posterUrl,
                     existingLease = nextLease,
                     skipDirectHosters = true,
+                    preferredQualityOverride = qItem.qualityOverride,
                     seasonHint = qItem.seasonHint
                 )
             }
@@ -1136,6 +1138,19 @@ class MainActivity : FragmentActivity() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
             runCatching { WebViewCompat.setAudioMuted(bgWv, true) }
         }
+        var qualityPickerOpen = false
+        var rearmWatchdogAfterPicker: (() -> Unit)? = null
+
+        fun dispatchBuiltInLevelSelection(levelIdx: Int) {
+            mainHandler.post {
+                val targetWv = bgDownloadWebView
+                if (targetWv != null && bgDownloadGeneration == myGen) {
+                    val js = "(function(){try{var m={type:'REANIMEX_BG_SELECT_LEVEL',levelIdx:$levelIdx};window.postMessage(m,'*');var fs=document.querySelectorAll('iframe');for(var i=0;i<fs.length;i++){try{fs[i].contentWindow&&fs[i].contentWindow.postMessage(m,'*');}catch(_){}}}catch(_){}})();"
+                    runCatching { targetWv.evaluateJavascript(js, null) }
+                }
+            }
+        }
+
         val bgCtrl = ReAnimeWebController(
             context = this,
             adBlocker = adBlocker,
@@ -1155,7 +1170,103 @@ class MainActivity : FragmentActivity() {
             isBackgroundDownloadOnly = true,
             forcedEpisodeKey = episodeKey,
             forcedGeneration = myGen,
-            forcedQuality = lockedQuality
+            forcedQuality = lockedQuality,
+            onBuiltInQualityUnavailable = { _, reqQ, levelsJson ->
+                if (bgDownloadGeneration != myGen || !downloadOwnershipRegistry.isLeaseActive(episodeKey, myGen)) {
+                    return@ReAnimeWebController
+                }
+                val parsedOptions = runCatching {
+                    val arr = org.json.JSONArray(levelsJson)
+                    val byHeight = LinkedHashMap<Int, ExtensionResolvedEpisode>()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val lvlIdx = o.optInt("idx", -1)
+                        val h = o.optInt("h", 0)
+                        val w = o.optInt("w", 0)
+                        val bw = o.optInt("bitrate", 0)
+                        if (lvlIdx < 0 || h <= 0) continue
+                        val existing = byHeight[h]
+                        if (existing == null || bw > (existing.bitrate ?: 0)) {
+                            val label = buildString {
+                                append("${h}p")
+                                if (w > 0) append(" (${w}x${h})")
+                                if (bw > 0) append(" - ${String.format(java.util.Locale.US, "%.2f Mbps", bw / 1_000_000.0)}")
+                            }
+                            byHeight[h] = ExtensionResolvedEpisode(
+                                videoUrl = "builtin_level:$lvlIdx",
+                                quality = label,
+                                streamType = ExtensionStreamType.HLS,
+                                headers = emptyMap(),
+                                subtitleTracks = emptyList(),
+                                audioTracks = emptyList(),
+                                resolution = h,
+                                bitrate = bw.takeIf { it > 0 }
+                            )
+                        }
+                    }
+                    byHeight.values.sortedByDescending { it.resolution ?: 0 }
+                }.getOrDefault(emptyList())
+
+                if (parsedOptions.isEmpty()) return@ReAnimeWebController
+                val reqLabel = reqQ.ifBlank { lockedQuality }
+                val targetH = reqLabel.lowercase(java.util.Locale.US).removeSuffix("p").toIntOrNull()
+
+                if (System.currentTimeMillis() < autoAcceptFallbackUntilMs) {
+                    val autoPick = if (targetH != null) {
+                        parsedOptions.filter { (it.resolution ?: 0) <= targetH }.maxByOrNull { it.resolution ?: 0 }
+                            ?: parsedOptions.minByOrNull { it.resolution ?: Int.MAX_VALUE }
+                    } else {
+                        parsedOptions.firstOrNull()
+                    }
+                    val pickedIdx = autoPick?.videoUrl?.removePrefix("builtin_level:")?.toIntOrNull()
+                    if (pickedIdx != null) {
+                        debugLogger.log("HLS", "Auto-selected Built-in quality ${autoPick.quality} for $episodeKey (batch fallback active)")
+                        dispatchBuiltInLevelSelection(pickedIdx)
+                    }
+                    return@ReAnimeWebController
+                }
+
+                qualityPickerOpen = true
+                extensionResolverScope.launch {
+                    val decision = CompletableDeferred<ExtensionResolvedEpisode?>()
+                    val prompt = PendingQualityFallbackPrompt(
+                        episodeKey = episodeKey,
+                        title = title,
+                        ep = ep,
+                        requestedQuality = reqLabel,
+                        reason = "$reqLabel isn't available for this episode.",
+                        options = parsedOptions,
+                        decision = decision
+                    )
+                    debugLogger.log("HLS", "Opening Built-in quality picker for $episodeKey (want=$reqLabel, options=${parsedOptions.size})")
+                    mainHandler.post { pendingQualityPromptState.value = prompt }
+                    val chosen = try {
+                        decision.await()
+                    } finally {
+                        qualityPickerOpen = false
+                        mainHandler.post {
+                            if (pendingQualityPromptState.value?.episodeKey == episodeKey) {
+                                pendingQualityPromptState.value = null
+                            }
+                        }
+                    }
+                    if (!downloadOwnershipRegistry.isLeaseActive(episodeKey, myGen) || bgDownloadGeneration != myGen) {
+                        return@launch
+                    }
+                    val pickedIdx = chosen?.videoUrl?.removePrefix("builtin_level:")?.toIntOrNull()
+                    if (pickedIdx != null) {
+                        debugLogger.log("HLS", "User selected Built-in quality ${chosen.quality} for $episodeKey")
+                        mainHandler.post { rearmWatchdogAfterPicker?.invoke() }
+                        dispatchBuiltInLevelSelection(pickedIdx)
+                    } else {
+                        debugLogger.log("HLS", "User cancelled Built-in quality picker for $episodeKey")
+                        downloadOwnershipRegistry.releaseIfGeneration(episodeKey, myGen)
+                        downloadQueueManager.cancelEpisode(episodeKey)
+                        hlsPrefetchEngine.offlineEngine.cancelDownload(episodeKey)
+                        mainHandler.post { stopBackgroundEpisodeDownload(drainNext = true, expectedGeneration = myGen) }
+                    }
+                }
+            }
         )
         bgCtrl.configure(bgWv, bgSettings)
         container.addView(bgWv)
@@ -1172,6 +1283,7 @@ class MainActivity : FragmentActivity() {
         var lastCeilingMs = 0L
 
         fun handleCaptureTimeout(reason: String) {
+            if (qualityPickerOpen) return
             if (bgDownloadGeneration != myGen || activeCaptureBarrier !== barrier || !downloadOwnershipRegistry.isLeaseActive(episodeKey, myGen)) return
             barrier.markTimedOut()
             val errSummary = if (!barrier.videoQueued) {
@@ -1205,6 +1317,7 @@ class MainActivity : FragmentActivity() {
             bgDownloadTimeoutRunnable = r
             mainHandler.postDelayed(r, waitMs)
         }
+        rearmWatchdogAfterPicker = { resetInactivityWatchdog() }
 
         fun updateOverallCeilingWatchdog() {
             val targetCeilingMs = barrier.computeOverallCeilingMs()

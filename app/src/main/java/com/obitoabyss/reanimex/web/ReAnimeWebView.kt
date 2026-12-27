@@ -110,7 +110,8 @@ class ReAnimeWebController(
     private val isBackgroundDownloadOnly: Boolean = false,
     private val forcedEpisodeKey: String? = null,
     private val forcedGeneration: Long = 0L,
-    private val forcedQuality: String? = null
+    private val forcedQuality: String? = null,
+    private val onBuiltInQualityUnavailable: (episodeKey: String, requestedQuality: String, levelsJson: String) -> Unit = { _, _, _ -> }
 ) {
     private fun resolveEpisodeKey(rawKey: String): String =
         forcedEpisodeKey?.trim()?.takeIf { it.isNotBlank() } ?: rawKey
@@ -1153,6 +1154,13 @@ class ReAnimeWebController(
                 }
                 "cancelBuffer" -> {
                     hlsPrefetchEngine.cancelAllEngine1Prefetches()
+                }
+                "builtInQualityUnavailable" -> {
+                    if (!isBackgroundDownloadOnly) return@runCatching
+                    val epKeyStr = resolveEpisodeKey(obj.optString("episodeKey", ""))
+                    val reqQ = obj.optString("requestedQuality", "")
+                    val levelsJson = obj.optJSONArray("levels")?.toString() ?: "[]"
+                    onBuiltInQualityUnavailable(epKeyStr, reqQ, levelsJson)
                 }
                 "prefetchHls" -> {
                     val forceFull = obj.optBoolean("forceFull", false)

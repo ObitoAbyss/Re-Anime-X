@@ -263,7 +263,7 @@ class AniyomiExtensionManager(
                 }
             }.getOrNull() ?: continue
             val ext = parsePackageInfoToExtension(pm, pkgInfo, apkFile.absolutePath, isSandboxed = true) ?: continue
-            val integrity = ExtensionIntegrity.verifyApk(apkFile, ext.pkgName, ext.versionCode)
+            val integrity = ExtensionIntegrity.verifyApk(appContext, apkFile, ext.pkgName, ext.versionCode)
             if (integrity.isFailure) {
                 logger.log("EXT", "Rejected untrusted sandboxed extension ${ext.pkgName} v${ext.versionCode}: ${integrity.exceptionOrNull()?.message}", isError = true)
                 continue
@@ -327,14 +327,19 @@ class AniyomiExtensionManager(
             if (!apkFile.exists() || apkFile.length() < 1024L) {
                 error("Extension APK missing: ${ext.apkPath}")
             }
-            // Check the pin immediately before class loading so an unapproved APK can never run.
-            ExtensionIntegrity.verifyApk(apkFile, ext.pkgName, ext.versionCode).getOrThrow()
+            // Lock read-only BEFORE cryptographic verification and class loading to avoid TOCTOU races.
             if (ext.isSandboxed && apkFile.canWrite() && !apkFile.setReadOnly()) {
                 logger.log("EXT", "Warning: could not mark sandboxed APK read-only: ${apkFile.name}", isError = true)
             }
+            ExtensionIntegrity.verifyApk(appContext, apkFile, ext.pkgName, ext.versionCode).getOrThrow()
             val loader = ChildFirstPathClassLoader(ext.apkPath, ext.nativeLibDir, appContext.classLoader)
             for (clsName in ext.classNames) {
                 val clazz = Class.forName(clsName, false, loader)
+                val isValidEntry = AnimeSource::class.java.isAssignableFrom(clazz) ||
+                    AnimeSourceFactory::class.java.isAssignableFrom(clazz)
+                if (!isValidEntry) {
+                    error("Extension class $clsName does not implement AnimeSource or AnimeSourceFactory")
+                }
                 val instance = clazz.getDeclaredConstructor().newInstance()
                 when (instance) {
                     is AnimeSource -> sources.add(instance)
