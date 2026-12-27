@@ -263,6 +263,11 @@ class AniyomiExtensionManager(
                 }
             }.getOrNull() ?: continue
             val ext = parsePackageInfoToExtension(pm, pkgInfo, apkFile.absolutePath, isSandboxed = true) ?: continue
+            val integrity = ExtensionIntegrity.verifyApk(apkFile, ext.pkgName, ext.versionCode)
+            if (integrity.isFailure) {
+                logger.log("EXT", "Rejected untrusted sandboxed extension ${ext.pkgName} v${ext.versionCode}: ${integrity.exceptionOrNull()?.message}", isError = true)
+                continue
+            }
             val existing = bestByPkg[ext.pkgName]
             if (existing == null || ext.versionCode > existing.versionCode) {
                 bestByPkg[ext.pkgName] = ext
@@ -318,14 +323,14 @@ class AniyomiExtensionManager(
         ensureInjektInitialized()
         val sources = ArrayList<AnimeSource>()
         runCatching {
-            if (ext.isSandboxed) {
-                val apkFile = File(ext.apkPath)
-                if (!apkFile.exists() || apkFile.length() < 1024L) {
-                    error("Sandboxed extension APK missing: ${ext.apkPath}")
-                }
-                if (apkFile.canWrite() && !apkFile.setReadOnly()) {
-                    logger.log("EXT", "Warning: could not mark sandboxed APK read-only: ${apkFile.name}", isError = true)
-                }
+            val apkFile = File(ext.apkPath)
+            if (!apkFile.exists() || apkFile.length() < 1024L) {
+                error("Extension APK missing: ${ext.apkPath}")
+            }
+            // Check the pin immediately before class loading so an unapproved APK can never run.
+            ExtensionIntegrity.verifyApk(apkFile, ext.pkgName, ext.versionCode).getOrThrow()
+            if (ext.isSandboxed && apkFile.canWrite() && !apkFile.setReadOnly()) {
+                logger.log("EXT", "Warning: could not mark sandboxed APK read-only: ${apkFile.name}", isError = true)
             }
             val loader = ChildFirstPathClassLoader(ext.apkPath, ext.nativeLibDir, appContext.classLoader)
             for (clsName in ext.classNames) {
