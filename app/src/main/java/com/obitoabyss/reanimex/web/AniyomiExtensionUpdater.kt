@@ -45,6 +45,7 @@ object AniyomiExtensionUpdater {
         onProgress: (Float) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(remote.apkUrl.startsWith("https://")) { "Extension APK URL must start with https://" }
             val dir = AniyomiExtensionManager.sandboxExtensionsDir(context)
             val safePkg = remote.pkg.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val versionedName = "${safePkg}_v${remote.code}.apk"
@@ -86,6 +87,12 @@ object AniyomiExtensionUpdater {
             if (!magicOk) {
                 runCatching { tmp.delete() }
                 error("Downloaded file is not a valid APK archive")
+            }
+            // Verify the exact reviewed APK before it can enter the sandbox.
+            val integrity = ExtensionIntegrity.verifyApk(tmp, remote.pkg, remote.code)
+            if (integrity.isFailure) {
+                runCatching { tmp.delete() }
+                integrity.getOrThrow()
             }
             if (dest.exists()) {
                 runCatching { dest.setWritable(true); dest.delete() }
@@ -174,6 +181,7 @@ object AniyomiExtensionUpdater {
         onProgress: (Float) -> Unit = {}
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(remote.apkUrl.startsWith("https://")) { "Extension APK URL must start with https://" }
             val dir = File(context.cacheDir, "extensions").apply { mkdirs() }
             val safeName = remote.apk.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val dest = File(dir, safeName)
@@ -202,6 +210,12 @@ object AniyomiExtensionUpdater {
                 }
             } finally {
                 conn.disconnect()
+            }
+            // Do not leave an unapproved APK in the cache for an external installer either.
+            val integrity = ExtensionIntegrity.verifyApk(tmp, remote.pkg, remote.code)
+            if (integrity.isFailure) {
+                runCatching { tmp.delete() }
+                integrity.getOrThrow()
             }
             if (dest.exists()) dest.delete()
             if (!tmp.renameTo(dest)) {
