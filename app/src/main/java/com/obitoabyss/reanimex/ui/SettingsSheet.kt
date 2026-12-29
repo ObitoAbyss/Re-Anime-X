@@ -821,11 +821,6 @@ fun SettingsSheet(
             )
             var isDraggingPill by remember { mutableStateOf(false) }
             var dragPillFraction by remember { mutableStateOf(0f) }
-            val livePillPos = if (isDraggingPill) {
-                dragPillFraction.coerceIn(0f, 2f)
-            } else {
-                (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
-            }
             val pillScale by animateFloatAsState(
                 targetValue = if (isDraggingPill) 1.05f else 1f,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -844,13 +839,18 @@ fun SettingsSheet(
                 val tabWidthDp = maxWidth / 3
                 val tabWidthPx = with(densityLocal) { tabWidthDp.toPx() }.coerceAtLeast(1f)
 
-                // Draggable Active Sliding Pill Indicator
+                // Draggable Active Sliding Pill Indicator (deferred into graphicsLayer)
                 Box(
                     modifier = Modifier
-                        .offset(x = tabWidthDp * livePillPos)
                         .width(tabWidthDp)
                         .height(34.dp)
                         .graphicsLayer {
+                            val livePos = if (isDraggingPill) {
+                                dragPillFraction.coerceIn(0f, 2f)
+                            } else {
+                                (tabPagerState.currentPage + tabPagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                            }
+                            translationX = tabWidthPx * livePos
                             scaleX = pillScale
                             scaleY = pillScale
                         }
@@ -902,7 +902,7 @@ fun SettingsSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tabs.forEachIndexed { idx, (label, icon) ->
-                        val active = livePillPos.roundToInt() == idx
+                        val active = (if (isDraggingPill) dragPillFraction else tabPagerState.currentPage.toFloat()).roundToInt().coerceIn(0, 2) == idx
                         Row(
                             modifier = Modifier
                                 .weight(1f)

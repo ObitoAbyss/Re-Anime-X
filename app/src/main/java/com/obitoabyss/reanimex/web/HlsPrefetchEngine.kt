@@ -17,7 +17,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1868,186 +1871,173 @@ class HlsPrefetchEngine(
             logger.log("HLS", "Secondary audio fingerprint changed for '${manifest.name}' (${manifest.renditionId}); wiped stale tmp_audio cache")
         }
         val workers = offlineEngine.configuredWorkerCount.coerceIn(4, 20)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val firstFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val completedSegs = java.util.concurrent.atomic.AtomicInteger(0)
         val segFiles = arrayOfNulls<Pair<File, Int>>(segs.size)
-        try {
-            val futures = segs.mapIndexed { idx, seg ->
-                pool.submit {
-                    if (firstFailure.get() != null || isGenSuperseded() || Thread.currentThread().isInterrupted) return@submit
-                    var lastErr = "Segment #$idx download failed"
-                    val rawFile = File(tmpDir, "seg_${idx}_raw.bin")
-                    val sf = File(tmpDir, "seg_$idx.ts")
-                    if (sf.exists() && sf.length() > 188L) {
-                        val existingCheck = MpegTsValidator.validateFullSegmentFile(sf)
-                        if (existingCheck is MpegTsValidator.FullValidationResult.Valid) {
-                            segFiles[idx] = sf to existingCheck.syncOffset
-                            onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
-                            return@submit
-                        }
-                    }
-                    var segSucceeded = false
-                    for (outerTry in 0 until 2) {
-                        if (segSucceeded || firstFailure.get() != null || isGenSuperseded() || Thread.currentThread().isInterrupted) break
-                        if (outerTry > 0) runCatching { Thread.sleep(900L * outerTry) }
-                    try {
-                        val req = MediaHttpClient.HttpRequest(
-                            url = seg.url,
-                            headers = headersFor(seg.url),
-                            isBinaryMedia = true,
-                            allowLocalTest = offlineEngine.allowLocalTestUrls
-                        )
-                        val fetchRes = runBlocking {
-                            LocalHlsLoopbackProxy.fetchToFileWithOptionalFallback(
-                                req = req,
-                                dest = rawFile,
-                                maxBytes = maxAudioSegBytes,
-                                maxRetries = 5,
-                                proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
-                                proxy = localProxyFallback,
-                                forceProxy = forceLocalProxyDebug,
-                                onFallbackAttempt = { reason ->
-                                    if (reason != "forced_debug" || idx == 0 || idx % 50 == 0) {
-                                        logger.log("HLS", "Loopback proxy fallback attempted ($reason) for V2 audio seg #$idx (${manifest.name})")
-                                    }
-                                },
-                                onFallbackUsed = {
-                                    if (!forceLocalProxyDebug) {
-                                        logger.log("HLS", "Loopback proxy fallback recovered V2 audio seg #$idx for ${manifest.name}")
-                                    }
-                                },
-                                onFallbackFailed = { err -> logger.log("HLS", "Loopback proxy fallback failed ($err) for V2 audio seg #$idx", isError = true) }
-                            )
-                        }
-                        if (fetchRes !is MediaHttpClient.FetchResult.Success || !rawFile.exists() || rawFile.length() == 0L) {
-                            lastErr = "Segment #$idx fetch failed: $fetchRes"
-                            continue
-                        }
-                        if (seg.method == "AES-128") {
-                            val keyBytes = resolveExactKey(seg.keyUri!!)
-                            if (keyBytes == null || keyBytes.size != 16) {
-                                lastErr = "Segment #$idx missing/invalid 16-byte AES-128 key for exact keyUri"
-                                firstFailure.compareAndSet(null, lastErr)
-                                return@submit
-                            }
-                            val iv = ByteArray(16)
-                            val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
-                            if (ivHex.length == 32) {
-                                for (b in 0 until 16) iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
-                            } else {
-                                var sVal = seg.mediaSequence
-                                for (b in 15 downTo 8) {
-                                    iv[b] = (sVal and 0xFFL).toByte()
-                                    sVal = sVal ushr 8
+        val dlSem = kotlinx.coroutines.sync.Semaphore(workers)
+        runBlocking(Dispatchers.IO) {
+            coroutineScope {
+                val jobs = segs.mapIndexed { idx, seg ->
+                    async {
+                        dlSem.acquire()
+                        try {
+                            if (firstFailure.get() != null || isGenSuperseded() || !isActive) return@async
+                            var lastErr = "Segment #$idx download failed"
+                            val rawFile = File(tmpDir, "seg_${idx}_raw.bin")
+                            val sf = File(tmpDir, "seg_$idx.ts")
+                            if (sf.exists() && sf.length() > 188L) {
+                                val existingCheck = MpegTsValidator.validateFullSegmentFile(sf)
+                                if (existingCheck is MpegTsValidator.FullValidationResult.Valid) {
+                                    segFiles[idx] = sf to existingCheck.syncOffset
+                                    onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                                    return@async
                                 }
                             }
-                            if (rawFile.length() <= 8L * 1024L * 1024L) {
-                                val plainBytes = Aes128StreamDecryptor.decryptFileToBytes(rawFile, keyBytes, iv).getOrNull()
-                                runCatching { rawFile.delete() }
-                                if (plainBytes == null || plainBytes.isEmpty()) {
-                                    lastErr = "Segment #$idx AES-128 decryption failed"
-                                    firstFailure.compareAndSet(null, lastErr)
-                                    return@submit
-                                }
-                                val memCheck = MpegTsValidator.validateBytes(plainBytes, plainBytes.size)
-                                if (memCheck is MpegTsValidator.ValidationResult.Valid) {
-                                    val startOff = memCheck.syncOffset
-                                    val outLen = plainBytes.size - startOff
-                                    if (outLen > 0) {
-                                        val tmpSf = File(tmpDir, "seg_${idx}.ts.tmp")
-                                        val writeOk = runCatching {
-                                            java.io.FileOutputStream(tmpSf).use { fos -> fos.write(plainBytes, startOff, outLen) }
-                                            if (sf.exists()) sf.delete()
-                                            tmpSf.renameTo(sf)
-                                        }.getOrDefault(false)
-                                        if (writeOk) {
-                                            segFiles[idx] = sf to 0
-                                            segSucceeded = true
-                                            onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                            var segSucceeded = false
+                            for (outerTry in 0 until 2) {
+                                if (segSucceeded || firstFailure.get() != null || isGenSuperseded() || !isActive) break
+                                if (outerTry > 0) delay(900L * outerTry)
+                                try {
+                                    val req = MediaHttpClient.HttpRequest(
+                                        url = seg.url,
+                                        headers = headersFor(seg.url),
+                                        isBinaryMedia = true,
+                                        allowLocalTest = offlineEngine.allowLocalTestUrls
+                                    )
+                                    val fetchRes = LocalHlsLoopbackProxy.fetchToFileWithOptionalFallback(
+                                        req = req,
+                                        dest = rawFile,
+                                        maxBytes = maxAudioSegBytes,
+                                        maxRetries = 5,
+                                        proxyEnabled = localProxyFallbackEnabled || forceLocalProxyDebug,
+                                        proxy = localProxyFallback,
+                                        forceProxy = forceLocalProxyDebug,
+                                        onFallbackAttempt = { reason ->
+                                            if (reason != "forced_debug" || idx == 0 || idx % 50 == 0) {
+                                                logger.log("HLS", "Loopback proxy fallback attempted ($reason) for V2 audio seg #$idx (${manifest.name})")
+                                            }
+                                        },
+                                        onFallbackUsed = {
+                                            if (!forceLocalProxyDebug) {
+                                                logger.log("HLS", "Loopback proxy fallback recovered V2 audio seg #$idx for ${manifest.name}")
+                                            }
+                                        },
+                                        onFallbackFailed = { err -> logger.log("HLS", "Loopback proxy fallback failed ($err) for V2 audio seg #$idx", isError = true) }
+                                    )
+                                    if (fetchRes !is MediaHttpClient.FetchResult.Success || !rawFile.exists() || rawFile.length() == 0L) {
+                                        lastErr = "Segment #$idx fetch failed: $fetchRes"
+                                        continue
+                                    }
+                                    if (seg.method == "AES-128") {
+                                        val keyBytes = resolveExactKey(seg.keyUri!!)
+                                        if (keyBytes == null || keyBytes.size != 16) {
+                                            lastErr = "Segment #$idx missing/invalid 16-byte AES-128 key for exact keyUri"
+                                            firstFailure.compareAndSet(null, lastErr)
+                                            return@async
+                                        }
+                                        val iv = ByteArray(16)
+                                        val ivHex = seg.ivHex?.removePrefix("0x")?.removePrefix("0X").orEmpty()
+                                        if (ivHex.length == 32) {
+                                            for (b in 0 until 16) iv[b] = ivHex.substring(b * 2, b * 2 + 2).toInt(16).toByte()
+                                        } else {
+                                            var sVal = seg.mediaSequence
+                                            for (b in 15 downTo 8) {
+                                                iv[b] = (sVal and 0xFFL).toByte()
+                                                sVal = sVal ushr 8
+                                            }
+                                        }
+                                        if (rawFile.length() <= 8L * 1024L * 1024L) {
+                                            val plainBytes = Aes128StreamDecryptor.decryptFileToBytes(rawFile, keyBytes, iv).getOrNull()
+                                            runCatching { rawFile.delete() }
+                                            if (plainBytes == null || plainBytes.isEmpty()) {
+                                                lastErr = "Segment #$idx AES-128 decryption failed"
+                                                firstFailure.compareAndSet(null, lastErr)
+                                                return@async
+                                            }
+                                            val memCheck = MpegTsValidator.validateBytes(plainBytes, plainBytes.size)
+                                            if (memCheck is MpegTsValidator.ValidationResult.Valid) {
+                                                val startOff = memCheck.syncOffset
+                                                val outLen = plainBytes.size - startOff
+                                                if (outLen > 0) {
+                                                    val tmpSf = File(tmpDir, "seg_${idx}.ts.tmp")
+                                                    val writeOk = runCatching {
+                                                        java.io.FileOutputStream(tmpSf).use { fos -> fos.write(plainBytes, startOff, outLen) }
+                                                        if (sf.exists()) sf.delete()
+                                                        tmpSf.renameTo(sf)
+                                                    }.getOrDefault(false)
+                                                    if (writeOk) {
+                                                        segFiles[idx] = sf to 0
+                                                        segSucceeded = true
+                                                        onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                                                        continue
+                                                    }
+                                                    runCatching { tmpSf.delete() }
+                                                }
+                                            }
+                                            lastErr = "Segment #$idx invalid TS (${(memCheck as? MpegTsValidator.ValidationResult.Invalid)?.reason ?: "write failed"})"
+                                            runCatching { sf.delete() }
                                             continue
                                         }
-                                        runCatching { tmpSf.delete() }
-                                    }
-                                }
-                                lastErr = "Segment #$idx invalid TS (${(memCheck as? MpegTsValidator.ValidationResult.Invalid)?.reason ?: "write failed"})"
-                                runCatching { sf.delete() }
-                                continue
-                            }
-                            val decOk = runCatching {
-                                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
-                                javax.crypto.CipherInputStream(rawFile.inputStream(), cipher).use { cis ->
-                                    sf.outputStream().use { out ->
-                                        val buf = ByteArray(16 * 1024)
-                                        while (true) {
-                                            val n = cis.read(buf)
-                                            if (n <= 0) break
-                                            out.write(buf, 0, n)
+                                        val decOk = runCatching {
+                                            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+                                            javax.crypto.CipherInputStream(rawFile.inputStream(), cipher).use { cis ->
+                                                sf.outputStream().use { out ->
+                                                    val buf = ByteArray(16 * 1024)
+                                                    while (true) {
+                                                        val n = cis.read(buf)
+                                                        if (n <= 0) break
+                                                        out.write(buf, 0, n)
+                                                    }
+                                                }
+                                            }
+                                            sf.exists() && sf.length() > 0L
+                                        }.getOrDefault(false)
+                                        runCatching { rawFile.delete() }
+                                        if (!decOk) {
+                                            lastErr = "Segment #$idx AES-128 decryption failed"
+                                            firstFailure.compareAndSet(null, lastErr)
+                                            return@async
+                                        }
+                                    } else {
+                                        if (!rawFile.renameTo(sf)) {
+                                            rawFile.copyTo(sf, overwrite = true)
+                                            runCatching { rawFile.delete() }
                                         }
                                     }
-                                }
-                                sf.exists() && sf.length() > 0L
-                            }.getOrDefault(false)
-                            runCatching { rawFile.delete() }
-                            if (!decOk) {
-                                lastErr = "Segment #$idx AES-128 decryption failed"
-                                firstFailure.compareAndSet(null, lastErr)
-                                return@submit
-                            }
-                        } else {
-                            if (!rawFile.renameTo(sf)) {
-                                rawFile.copyTo(sf, overwrite = true)
-                                runCatching { rawFile.delete() }
-                            }
-                        }
-                        when (val check = MpegTsValidator.validateFullSegmentFile(sf)) {
-                            is MpegTsValidator.FullValidationResult.Valid -> {
-                                segFiles[idx] = sf to check.syncOffset
-                                segSucceeded = true
-                                onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
-                            }
-                            is MpegTsValidator.FullValidationResult.Invalid -> {
-                                val headBytes = runCatching {
-                                    sf.inputStream().use { inp ->
-                                        val b = ByteArray(16)
-                                        val r = inp.read(b)
-                                        if (r > 0) b.copyOf(r) else ByteArray(0)
+                                    when (val check = MpegTsValidator.validateFullSegmentFile(sf)) {
+                                        is MpegTsValidator.FullValidationResult.Valid -> {
+                                            segFiles[idx] = sf to check.syncOffset
+                                            segSucceeded = true
+                                            onSegmentProgress?.invoke(completedSegs.incrementAndGet(), segs.size)
+                                        }
+                                        is MpegTsValidator.FullValidationResult.Invalid -> {
+                                            val headBytes = runCatching {
+                                                sf.inputStream().use { inp ->
+                                                    val b = ByteArray(16)
+                                                    val r = inp.read(b)
+                                                    if (r > 0) b.copyOf(r) else ByteArray(0)
+                                                }
+                                            }.getOrDefault(ByteArray(0))
+                                            val hexHead = headBytes.joinToString(" ") { "%02X".format(it) }
+                                            lastErr = "Segment #$idx invalid TS (${check.reason}; head=$hexHead)"
+                                            runCatching { sf.delete() }
+                                        }
                                     }
-                                }.getOrDefault(ByteArray(0))
-                                val hexHead = headBytes.joinToString(" ") { "%02X".format(it) }
-                                lastErr = "Segment #$idx invalid TS (${check.reason}; head=$hexHead)"
-                                runCatching { sf.delete() }
+                                } finally {
+                                    runCatching { if (rawFile.exists()) rawFile.delete() }
+                                }
                             }
+                            if (!segSucceeded) {
+                                firstFailure.compareAndSet(null, lastErr)
+                            }
+                        } finally {
+                            dlSem.release()
                         }
-                    } finally {
-                        runCatching { if (rawFile.exists()) rawFile.delete() }
-                    }
-                    }
-                    if (!segSucceeded) {
-                        firstFailure.compareAndSet(null, lastErr)
                     }
                 }
+                jobs.awaitAll()
             }
-            for (f in futures) {
-                while (!f.isDone) {
-                    if (isGenSuperseded() || Thread.currentThread().isInterrupted) {
-                        firstFailure.compareAndSet(null, "Cancelled")
-                        futures.forEach { it.cancel(true) }
-                        break
-                    }
-                    try {
-                        f.get(250L, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        break
-                    } catch (_: java.util.concurrent.TimeoutException) {
-                        continue
-                    } catch (_: Throwable) {
-                        break
-                    }
-                }
-            }
-        } finally {
-            pool.shutdownNow()
         }
 
         val failReason = firstFailure.get()
@@ -2667,14 +2657,10 @@ class HlsPrefetchEngine(
             val skipEp = metaForSkip?.ep?.takeIf { it.isNotBlank() } ?: cleanKey.split(":").getOrNull(1).orEmpty()
             if (skipTitle.isNotBlank() && skipEp.isNotBlank()) {
                 val fallbackSkip = runCatching {
-                    val future = java.util.concurrent.CompletableFuture.supplyAsync {
-                        kotlinx.coroutines.runBlocking { SkipTimesResolver.resolve(skipTitle, skipEp, fastTimeout = true) }
-                    }
-                    try {
-                        future.get(4L, java.util.concurrent.TimeUnit.SECONDS)
-                    } catch (_: Throwable) {
-                        future.cancel(true)
-                        null
+                    runBlocking(Dispatchers.IO) {
+                        withTimeoutOrNull(4_000L) {
+                            SkipTimesResolver.resolve(skipTitle, skipEp, fastTimeout = true)
+                        }
                     }
                 }.getOrNull()
                 if (fallbackSkip != null && fallbackSkip.hasAny) {
@@ -3123,8 +3109,17 @@ class HlsPrefetchEngine(
         invalidateExportMetaCache(episodeKey = episodeKey, slug = episodeKey.substringBefore(":"))
         offlineEngine.deleteEpisode(episodeKey)
         cancelEpisodeDownload(episodeKey)
+        val cleanEpKey = episodeKey.trim()
         pinnedEpisodes.remove(episodeKey)
         episodeMetaByKey.remove(episodeKey)
+        audioRenditionsByEpisode.remove(cleanEpKey)
+        extraAudioManifestsByEpisode.remove(cleanEpKey)
+        extraAudioManifestsV2ByEpisode.remove(cleanEpKey)
+        audioInventoryByEpisode.remove(cleanEpKey)
+        boundHlsSessionByEpisode.remove(cleanEpKey)
+        episodeAllAudioOverride.remove(cleanEpKey)
+        episodeDefaultAudioLangOverride.remove(cleanEpKey)
+        lastProgressEmitMs.remove(cleanEpKey)
         val matching = metaByKey.values.filter { it.episodeKey == episodeKey }.map { it.key }
         for (k in matching) {
             runCatching { File(cacheDir, k).delete() }
@@ -3141,6 +3136,9 @@ class HlsPrefetchEngine(
         }
         runCatching { File(metadataDir, "ep_${epHash}_comments.json").delete() }
         runCatching { File(metadataDir, "ep_${epHash}_subs.vtt").delete() }
+        runCatching { File(metadataDir, "ep_${epHash}_subs.ass").delete() }
+        runCatching { File(metadataDir, "ep_${epHash}_subs.srt").delete() }
+        runCatching { File(metadataDir, "ep_${epHash}_subs.sup").delete() }
         runCatching { File(metadataDir, "ep_${epHash}_subs_manifest.json").delete() }
         runCatching { File(metadataDir, "ep_${epHash}_extras.json").delete() }
         runCatching { File(metadataDir, "ep_${epHash}_resume.txt").delete() }

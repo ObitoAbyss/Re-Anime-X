@@ -414,7 +414,7 @@ fun DiscordRpcSettingsSheet(
             ReAnimeIconPillBar(
                 items = rpcTabs,
                 selectedIndex = pagerState.currentPage,
-                livePageFraction = pagerState.currentPage + pagerState.currentPageOffsetFraction,
+                livePageFractionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
                 onSelectIndex = { idx -> uiScope.launch { pagerState.animateScrollToPage(idx) } },
                 height = 36.dp
             )
@@ -1067,9 +1067,14 @@ fun DiscordLoginWebViewDialog(
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
-                webViewHolder?.stopLoading()
-                webViewHolder?.loadUrl("about:blank")
-                webViewHolder?.destroy()
+                webViewHolder?.let { wv ->
+                    wv.stopLoading()
+                    wv.onPause()
+                    wv.webChromeClient = null
+                    wv.loadUrl("about:blank")
+                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
             }
             webViewHolder = null
         }

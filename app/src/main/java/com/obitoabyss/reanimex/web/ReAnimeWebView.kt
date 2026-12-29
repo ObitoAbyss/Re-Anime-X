@@ -123,6 +123,7 @@ class ReAnimeWebController(
     private var lastIframeSnapshot: String = ""
 
     private var playerScriptHandler: ScriptHandler? = null
+    private var downloadsUiScriptHandler: ScriptHandler? = null
     private var webViewRef: WebView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingRpcSearches = ConcurrentHashMap<String, CompletableDeferred<String>>()
@@ -516,13 +517,14 @@ class ReAnimeWebController(
             put("isBackgroundDownloadOnly", isBackgroundDownloadOnly)
             put("downloadQuality", forcedQuality?.takeIf { it.isNotBlank() } ?: settings.downloadQuality)
         }
-        val dlUi = if (!isBackgroundDownloadOnly && rawDownloadsUiJs.isNotBlank()) "\n$rawDownloadsUiJs" else ""
-        return "window.__REANIMEX_CONFIG__=${cfg};$dlUi\n$rawPlayerJs"
+        return "window.__REANIMEX_CONFIG__=${cfg};\n$rawPlayerJs"
     }
 
     private fun installDocumentStartScripts(webView: WebView, settings: AppSettings) {
         runCatching { playerScriptHandler?.remove() }
         playerScriptHandler = null
+        runCatching { downloadsUiScriptHandler?.remove() }
+        downloadsUiScriptHandler = null
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             val host = SitePrefs.extractHost(settings.activeDomain)
@@ -535,6 +537,7 @@ class ReAnimeWebController(
                 add("https://reanime.to")
                 add("https://reanime.wtf")
             }
+            val bridgeOrigins = siteOrigins + "https://$OFFLINE_LOCAL_HOST"
 
             if (rawPlayerJs.isNotBlank()) {
                 playerScriptHandler = WebViewCompat.addDocumentStartJavaScript(
@@ -543,10 +546,16 @@ class ReAnimeWebController(
                     setOf("*")
                 )
             }
+            if (!isBackgroundDownloadOnly && rawDownloadsUiJs.isNotBlank()) {
+                downloadsUiScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    rawDownloadsUiJs,
+                    bridgeOrigins
+                )
+            }
 
             // #3: Origin-scoped WebMessageListener for mutating player/cache bridge calls + async JavaScriptReplyProxy ACKs
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                val bridgeOrigins = siteOrigins + "https://$OFFLINE_LOCAL_HOST"
                 runCatching { WebViewCompat.removeWebMessageListener(webView, "ReAnimeXBridge") }
                 runCatching {
                     WebViewCompat.addWebMessageListener(webView, "ReAnimeXBridge", bridgeOrigins) { _, message, _, isMainFrame, replyProxy ->
@@ -593,6 +602,18 @@ class ReAnimeWebController(
 
     fun dispose() {
         if (disposed.compareAndSet(false, true)) {
+            val wv = webViewRef
+            webViewRef = null
+            runCatching { playerScriptHandler?.remove() }
+            playerScriptHandler = null
+            runCatching { downloadsUiScriptHandler?.remove() }
+            downloadsUiScriptHandler = null
+            if (wv != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                runCatching { WebViewCompat.removeWebMessageListener(wv, "ReAnimeXBridge") }
+            }
+            mainHandler.removeCallbacksAndMessages(null)
+            pendingRpcSearches.values.forEach { it.cancel() }
+            pendingRpcSearches.clear()
             runCatching { bridgeAckExecutor.shutdown() }
             processedBridgeAcks.clear()
         }
@@ -1319,6 +1340,13 @@ class ReAnimeWebController(
                 return serveOfflineLocalAsset(uri, path)
             }
 
+            if (settings.adBlockEnabled) {
+                val accept = request.requestHeaders["Accept"] ?: request.requestHeaders["accept"]
+                if (adBlocker.isBlocked(uri, settings.activeDomain, request.isForMainFrame, accept)) {
+                    return adBlocker.emptyBlockedResponse()
+                }
+            }
+
             // Passively capture custom ASS subtitle fonts (.ttf/.otf/.woff/.woff2) loaded by player iframes / JASSUB Web Workers
             val lowerPath = path.lowercase()
             if ((lowerPath.endsWith(".ttf") || lowerPath.endsWith(".otf") ||
@@ -1335,13 +1363,6 @@ class ReAnimeWebController(
                 hlsPrefetchEngine.cacheCustomSubtitleFonts(listOf(fontUrl), fontRef, targetEpKey)
             }
 
-            if (settings.adBlockEnabled) {
-                val accept = request.requestHeaders["Accept"] ?: request.requestHeaders["accept"]
-                if (adBlocker.isBlocked(uri, settings.activeDomain, request.isForMainFrame, accept)) {
-                    return adBlocker.emptyBlockedResponse()
-                }
-            }
-
             if (!request.isForMainFrame) {
                 val prefetched = hlsPrefetchEngine.interceptIfApplicable(request, forcedEpisodeKey = forcedEpisodeKey, originatingGeneration = forcedGeneration, fromBackground = isBackgroundDownloadOnly)
                 if (prefetched != null) return prefetched
@@ -1350,7 +1371,7 @@ class ReAnimeWebController(
             // In background-download-only WebViews, block video/audio/image/font decoding after .m3u8 capture
             // so zero audio leaks and zero frames are decoded in the background.
             if (isBackgroundDownloadOnly && !request.isForMainFrame) {
-                val lp = path.lowercase()
+                val lp = lowerPath
                 if (lp.endsWith(".ts") || lp.endsWith(".m4s") || lp.endsWith(".mp4") || lp.endsWith(".webm") ||
                     lp.endsWith(".m4v") || lp.endsWith(".m4a") || lp.endsWith(".cmfv") || lp.endsWith(".cmfa") ||
                     lp.endsWith(".aac") || lp.endsWith(".mp3") || lp.endsWith(".ogg") ||
@@ -1507,7 +1528,10 @@ class ReAnimeWebController(
                         } catch (_) {}
                       }
                       setTimeout(emitRpc, 1200);
-                      setInterval(emitRpc, 4500);
+                      if (window.__reanimexRpcInterval) clearInterval(window.__reanimexRpcInterval);
+                      window.__reanimexRpcInterval = setInterval(function() {
+                        if (!document.hidden) emitRpc();
+                      }, 4500);
                       window.addEventListener('message', function(ev) {
                         var d = ev && ev.data;
                         if (d && d.type === 'REANIMEX_RPC_VIDEO_STATE') {
@@ -1545,6 +1569,12 @@ class ReAnimeWebController(
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             debugLogger.log("APP", "WebView renderer gone (didCrash=${detail.didCrash()}); recovering", isError = true)
+            pendingRpcSearches.values.forEach { it.cancel() }
+            pendingRpcSearches.clear()
+            runCatching { playerScriptHandler?.remove() }
+            playerScriptHandler = null
+            runCatching { downloadsUiScriptHandler?.remove() }
+            downloadsUiScriptHandler = null
             webViewRef = null
             onRendererCrashed()
             return true

@@ -10,6 +10,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class DebugLogEntry(
     val timestamp: String,
@@ -18,7 +19,8 @@ data class DebugLogEntry(
     val isError: Boolean = false,
     val level: String = if (isError) "ERR" else "INF",
     val thread: String = "",
-    val repeatCount: Int = 1
+    val repeatCount: Int = 1,
+    val seqId: Long = 0L
 )
 
 class DebugLogger(context: Context? = null) {
@@ -41,6 +43,10 @@ class DebugLogger(context: Context? = null) {
     val hlsHits = AtomicInteger(0)
     val hlsPlaylists = AtomicInteger(0)
     val hlsPrefetched = AtomicInteger(0)
+    private val seqCounter = AtomicLong(0L)
+    private val pendingDiskLines = ArrayDeque<String>()
+    @Volatile private var flushScheduled = false
+    private var currentFileBytes: Long = -1L
 
     init {
         ioExecutor.execute { loadPersistedLogs() }
@@ -105,7 +111,8 @@ class DebugLogger(context: Context? = null) {
                 isError = isError,
                 level = level,
                 thread = threadName,
-                repeatCount = 1
+                repeatCount = 1,
+                seqId = seqCounter.incrementAndGet()
             )
             entries.addLast(entry)
             val cap = if (fullDebugMode) MAX_ENTRIES_FULL else MAX_ENTRIES_NORMAL
@@ -114,7 +121,7 @@ class DebugLogger(context: Context? = null) {
             }
             entryToWrite = entry
         }
-        entryToWrite?.let { item -> ioExecutor.execute { appendToDisk(item) } }
+        entryToWrite?.let { item -> enqueueDiskWrite(item) }
     }
 
     fun getEntries(): List<DebugLogEntry> = synchronized(entriesLock) { entries.toList() }
@@ -162,6 +169,11 @@ class DebugLogger(context: Context? = null) {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val out = File(logsDir, "ReAnimeX_DebugLog_$stamp.txt")
             out.writeText(exportText(), Charsets.UTF_8)
+            // Keep only the newest 5 exported log files
+            logsDir.listFiles { f -> f.isFile && f.name.startsWith("ReAnimeX_DebugLog_") && f.name.endsWith(".txt") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(5)
+                ?.forEach { runCatching { it.delete() } }
             out
         }.getOrNull()
     }
@@ -172,6 +184,8 @@ class DebugLogger(context: Context? = null) {
         hlsPlaylists.set(0)
         hlsPrefetched.set(0)
         ioExecutor.execute {
+            synchronized(pendingDiskLines) { pendingDiskLines.clear() }
+            currentFileBytes = 0L
             runCatching { logFile?.writeText("") }
             runCatching { prevLogFile?.delete() }
             runCatching { crashFile?.delete() }
@@ -184,8 +198,14 @@ class DebugLogger(context: Context? = null) {
         runCatching {
             val loaded = mutableListOf<DebugLogEntry>()
             val cap = if (fullDebugMode) MAX_ENTRIES_FULL else MAX_ENTRIES_NORMAL
-            val lines = f.readLines().takeLast(cap)
-            for (line in lines) {
+            val tail = ArrayDeque<String>(cap)
+            f.bufferedReader(Charsets.UTF_8).useLines { seq ->
+                seq.forEach { ln ->
+                    if (tail.size >= cap) tail.removeFirst()
+                    tail.addLast(ln)
+                }
+            }
+            for (line in tail) {
                 val parts = line.split("\t", limit = 5)
                 if (parts.size == 5) {
                     val lvl = parts[1].ifBlank { "INF" }
@@ -196,7 +216,8 @@ class DebugLogger(context: Context? = null) {
                             isError = lvl == "ERR",
                             tag = parts[2],
                             thread = parts[3],
-                            message = parts[4]
+                            message = parts[4],
+                            seqId = seqCounter.incrementAndGet()
                         )
                     )
                 } else if (parts.size == 4) {
@@ -207,7 +228,8 @@ class DebugLogger(context: Context? = null) {
                             level = if (isErr) "ERR" else "INF",
                             isError = isErr,
                             tag = parts[2],
-                            message = parts[3]
+                            message = parts[3],
+                            seqId = seqCounter.incrementAndGet()
                         )
                     )
                 }
@@ -227,12 +249,40 @@ class DebugLogger(context: Context? = null) {
         }
     }
 
-    private fun appendToDisk(e: DebugLogEntry) {
-        val f = logFile ?: return
+    private fun enqueueDiskWrite(e: DebugLogEntry) {
+        val line = "${e.timestamp}\t${e.level}\t${e.tag}\t${e.thread}\t${e.message}\n"
+        val shouldSchedule = synchronized(pendingDiskLines) {
+            pendingDiskLines.addLast(line)
+            if (pendingDiskLines.size > 4000) pendingDiskLines.removeFirst()
+            if (!flushScheduled) {
+                flushScheduled = true
+                true
+            } else false
+        }
+        if (shouldSchedule) {
+            ioExecutor.execute { flushPendingToDisk() }
+        }
+    }
+
+    private fun flushPendingToDisk() {
+        val f = logFile ?: run {
+            synchronized(pendingDiskLines) { flushScheduled = false; pendingDiskLines.clear() }
+            return
+        }
+        val batch = StringBuilder()
+        synchronized(pendingDiskLines) {
+            while (pendingDiskLines.isNotEmpty()) {
+                batch.append(pendingDiskLines.removeFirst())
+            }
+            flushScheduled = false
+        }
+        if (batch.isEmpty()) return
         runCatching {
-            val line = "${e.timestamp}\t${e.level}\t${e.tag}\t${e.thread}\t${e.message}\n"
-            f.appendText(line)
-            if (f.length() > MAX_FILE_BYTES) {
+            val payload = batch.toString()
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            f.appendBytes(bytes)
+            if (currentFileBytes < 0L) currentFileBytes = f.length() else currentFileBytes += bytes.size
+            if (currentFileBytes > MAX_FILE_BYTES) {
                 prevLogFile?.let { prev ->
                     runCatching { prev.delete() }
                     runCatching { f.renameTo(prev) }
@@ -242,7 +292,9 @@ class DebugLogger(context: Context? = null) {
                 val trimmed = snapshot.joinToString("\n") { item ->
                     "${item.timestamp}\t${item.level}\t${item.tag}\t${item.thread}\t${item.message}"
                 } + "\n"
-                f.writeText(trimmed)
+                val trimmedBytes = trimmed.toByteArray(Charsets.UTF_8)
+                f.writeBytes(trimmedBytes)
+                currentFileBytes = trimmedBytes.size.toLong()
             }
         }
     }

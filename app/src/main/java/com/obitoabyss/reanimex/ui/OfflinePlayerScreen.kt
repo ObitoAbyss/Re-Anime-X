@@ -151,19 +151,36 @@ internal fun serializeOfflineControls(items: List<OfflineControlItem>): String {
     return arr.toString()
 }
 
+private val localBitmapCache = object : android.util.LruCache<String, ImageBitmap>(16 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).coerceAtLeast(1L).toInt()
+}
+
 @Composable
 private fun rememberLocalBitmap(file: File?, maxDimPx: Int = 512): ImageBitmap? {
-    val bmp by produceState<ImageBitmap?>(initialValue = null, key1 = file?.absolutePath, key2 = maxDimPx) {
-        value = if (file != null && file.exists() && file.length() > 0L) {
+    val key = remember(file?.absolutePath, maxDimPx) {
+        if (file == null) null else "${file.absolutePath}@$maxDimPx"
+    }
+    val cached = key?.let { localBitmapCache.get(it) }
+    val bmp by produceState<ImageBitmap?>(initialValue = cached, key1 = key) {
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        value = if (file != null && key != null) {
             withContext(Dispatchers.IO) {
+                if (!file.exists() || file.length() <= 0L) return@withContext null
                 runCatching {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching null
                     var sample = 1
                     val maxSide = maxOf(opts.outWidth, opts.outHeight)
                     while (maxSide / sample > maxDimPx) sample *= 2
                     val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    BitmapFactory.decodeFile(file.absolutePath, decOpts)?.asImageBitmap()
+                    BitmapFactory.decodeFile(file.absolutePath, decOpts)?.asImageBitmap()?.also {
+                        localBitmapCache.put(key, it)
+                    }
                 }.getOrNull()
             }
         } else null
@@ -1097,7 +1114,8 @@ private fun OfflineAnimeInfoScreen(
                         bitmap = bannerBmp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(210.dp).alpha(0.32f)
+                        alpha = 0.32f,
+                        modifier = Modifier.fillMaxWidth().height(210.dp)
                     )
                 } else {
                     Box(modifier = Modifier.fillMaxWidth().height(210.dp).background(Color(0xFF0E1108)))

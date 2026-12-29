@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
@@ -1270,6 +1271,11 @@ class OfflineDownloadEngine(
         val episodeNetSem = getEpisodeNetworkSemaphore(cleanKey, speedTier.workerValue)
         val workerCount = minOf(desiredWorkers, (totalSegs - startIdx).coerceAtLeast(1))
         val maxAheadChunks = maxOf(workerCount * 5, MIN_AHEAD_CHUNKS)
+        val aheadSemaphore = Semaphore(maxAheadChunks)
+        val segReadySignals = ConcurrentHashMap<Int, CompletableDeferred<Unit>>()
+        fun signalSegment(segIdx: Int) {
+            segReadySignals.computeIfAbsent(segIdx) { CompletableDeferred() }.complete(Unit)
+        }
         val activeWorkerCount = AtomicInteger(workerCount)
         val workers = List(workerCount) {
             scope.async {
@@ -1278,13 +1284,18 @@ class OfflineDownloadEngine(
                     val idx = nextFetchIndex.getAndIncrement()
                     if (idx >= totalSegs) break
 
-                    while (isActive && abortFlag.get() == 0 && (idx - nextWriteIndex.get()) > maxAheadChunks) {
-                        delay(30L)
+                    aheadSemaphore.acquire()
+                    if (!isActive || abortFlag.get() != 0) {
+                        aheadSemaphore.release()
+                        break
                     }
-                    if (!isActive || abortFlag.get() != 0) break
 
                     val seg = segments[idx]
-                    if (seg.isGap) continue
+                    if (seg.isGap) {
+                        signalSegment(idx)
+                        aheadSemaphore.release()
+                        continue
+                    }
 
                     val prepFile = File(tmpDir, "seg_$idx.prep")
                     if (prepFile.exists() && prepFile.length() > 0L) {
@@ -1296,6 +1307,7 @@ class OfflineDownloadEngine(
                             t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
                             t.finishedBytes[trackPrefix] = (t.finishedBytes[trackPrefix] ?: initialBytes) + existingPrepLen
                         }
+                        signalSegment(idx)
                         continue
                     }
 
@@ -1345,6 +1357,7 @@ class OfflineDownloadEngine(
                                     tracker.liveBytesDownloaded.set(tracker.liveBytesByTrack.values.sumOf { it.get() })
                                 }
                                 segmentFailures[idx] = "Segment #$idx rejected: ${prepRes.reason}"
+                                signalSegment(idx)
                                 continue
                             }
                             val segPrepBytes = prepFile.length()
@@ -1358,6 +1371,7 @@ class OfflineDownloadEngine(
                                 t.finishedDurationSec[trackPrefix] = (t.finishedDurationSec[trackPrefix] ?: resumedDur) + seg.durationSec
                                 t.finishedBytes[trackPrefix] = (t.finishedBytes[trackPrefix] ?: initialBytes) + segPrepBytes
                             }
+                            signalSegment(idx)
                             emitCommittedProgress(cleanKey, tracker, tracker.liveBytesDownloaded.get(), force = false, originatingGen = originatingGen)
                         }
                         is MediaHttpClient.FetchResult.HttpError -> {
@@ -1368,19 +1382,25 @@ class OfflineDownloadEngine(
                                 "Segment #$idx failed (${res.message})"
                             }
                             segmentFailures[idx] = reason
+                            signalSegment(idx)
                         }
                         is MediaHttpClient.FetchResult.ValidationError -> {
                             runCatching { tmpFile.delete() }
                             segmentFailures[idx] = "Segment #$idx invalid: ${res.reason}"
+                            signalSegment(idx)
                         }
                         is MediaHttpClient.FetchResult.IoError -> {
                             runCatching { tmpFile.delete() }
                             segmentFailures[idx] = "Segment #$idx I/O error: ${res.message}"
+                            signalSegment(idx)
                         }
                     }
                 }
                 } finally {
                     activeWorkerCount.decrementAndGet()
+                    for (pending in startIdx until totalSegs) {
+                        if (activeWorkerCount.get() <= 0) signalSegment(pending)
+                    }
                 }
             }
         }
@@ -1460,10 +1480,13 @@ class OfflineDownloadEngine(
                                 lastStallEmitMs = nowWaitMs
                                 emitCommittedProgress(cleanKey, tracker, currentOffset, force = false, originatingGen = originatingGen)
                             }
-                            delay(20L)
+                            val sig = segReadySignals.computeIfAbsent(idx) { CompletableDeferred() }
+                            withTimeoutOrNull(500L) { sig.await() }
                             continue
                         }
+                        segReadySignals.remove(idx)
                         if (failReason != null) {
+                            aheadSemaphore.release()
                             fatalError.set(failReason)
                             abortFlag.set(1)
                             // Flush & persist exact last contiguous committed segment (idx - 1)!
@@ -1481,6 +1504,7 @@ class OfflineDownloadEngine(
                         }
                         val writeRes = appendPreparedTsSegment(prepFile, out)
                         runCatching { prepFile.delete() }
+                        aheadSemaphore.release()
 
                         when (writeRes) {
                             is SegmentWriteResult.Written -> {
@@ -2577,7 +2601,11 @@ class OfflineDownloadEngine(
         memAesKeysByTrack.remove("$clean|a")
         memAesKeysByUri.keys.removeIf { it.startsWith("$clean|") }
         val h = hashKey(clean)
-        allOfflineRoots().forEach { root -> runCatching { File(root, h).deleteRecursively() } }
+        allOfflineRoots().forEach { root ->
+            val dir = File(root, h)
+            metaJsonCache.remove(dir.absolutePath)
+            runCatching { dir.deleteRecursively() }
+        }
         publishEpisodesSnapshot()
         logger.log("DL", "Deleted offline episode folder: $clean")
     }
@@ -2588,6 +2616,7 @@ class OfflineDownloadEngine(
         activeTrackJobs.clear()
         allJobs.forEach { it.cancel() }
         episodesByKey.clear()
+        metaJsonCache.clear()
         episodeNetworkSemaphores.clear()
         trackTrackerStore.clearAll()
         memAesKeysByTrack.clear()
@@ -2695,10 +2724,21 @@ class OfflineDownloadEngine(
         return sum
     }
 
+    private val metaJsonCache = ConcurrentHashMap<String, JSONObject>()
+
     private fun readMetaJson(dir: File): JSONObject? {
         val f = File(dir, "meta.json")
-        if (!f.exists() || f.length() <= 0L) return null
-        return runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull()
+        if (!f.exists() || f.length() <= 0L) {
+            metaJsonCache.remove(dir.absolutePath)
+            return null
+        }
+        val cached = metaJsonCache[dir.absolutePath]
+        if (cached != null) return JSONObject(cached.toString())
+        return runCatching {
+            val parsed = JSONObject(f.readText(Charsets.UTF_8))
+            metaJsonCache[dir.absolutePath] = JSONObject(parsed.toString())
+            parsed
+        }.getOrNull()
     }
 
     private fun saveEpisodeMetaLocked(
@@ -2708,7 +2748,7 @@ class OfflineDownloadEngine(
     ) {
         runCatching {
             val dir = episodeDirFor(episodeKey)
-            val obj = readMetaJson(dir) ?: JSONObject()
+            val obj = metaJsonCache[dir.absolutePath]?.let { JSONObject(it.toString()) } ?: readMetaJson(dir) ?: JSONObject()
             obj.put("episodeKey", meta.episodeKey)
             obj.put("slug", meta.slug)
             obj.put("title", meta.title)
@@ -2723,11 +2763,13 @@ class OfflineDownloadEngine(
             obj.put("audioTrackCount", meta.audioTrackCount.coerceAtLeast(1))
             obj.put("savedAt", meta.savedAt)
             extraUpdater?.invoke(obj)
+            val serialized = obj.toString()
+            metaJsonCache[dir.absolutePath] = JSONObject(serialized)
             val tmp = File(dir, "meta.json.tmp")
             val dest = File(dir, "meta.json")
-            tmp.writeText(obj.toString(), Charsets.UTF_8)
+            tmp.writeText(serialized, Charsets.UTF_8)
             if (!tmp.renameTo(dest)) {
-                dest.writeText(obj.toString(), Charsets.UTF_8)
+                dest.writeText(serialized, Charsets.UTF_8)
                 tmp.delete()
             }
         }

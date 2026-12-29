@@ -342,6 +342,7 @@
       padding: 10px 8px 8px;
     }
     .rx-dl-back-blur {
+      display: none;
       position: absolute;
       inset: -16px;
       background-size: cover;
@@ -350,6 +351,9 @@
       opacity: 0.22;
       transform: scale(1.12);
       pointer-events: none;
+    }
+    .rx-dl-card.flipped .rx-dl-back-blur {
+      display: block;
     }
     .rx-dl-back-scrim {
       position: absolute;
@@ -512,7 +516,11 @@
       backdrop-filter: none !important;
     }
     html.rx-blur-off .rx-dl-back-blur {
-      opacity: 0 !important;
+      display: none !important;
+    }
+    html.rx-blur-off .rx-dl-confirm-backdrop {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
     }
     html.rx-blur-off .rx-dl-back-scrim {
       background: #0c0d10 !important;
@@ -953,80 +961,97 @@
       ? `<button class="rx-dl-queue-pill" data-rx-toggle-queue="1">${snap.queuePaused ? 'Queue paused' : 'Downloading'} (${snap.queueCount})</button>`
       : '';
 
-    container.innerHTML = `
-      <div class="rx-dl-root">
-        <div class="rx-dl-hero">
-          <h1 class="rx-dl-title">Downloads</h1>
-          <p class="rx-dl-sub">${isOffline ? 'Offline mode · Watch your saved anime' : 'Manage and watch your offline anime'}</p>
-          <div class="rx-dl-pillbar">
-            <button class="rx-dl-pillbtn" data-rx-tab="watchlist">Watchlist</button>
-            <button class="rx-dl-pillbtn active" data-rx-tab="downloads">Downloads</button>
-          </div>
-        </div>
-        <div class="rx-dl-body">
-          <div class="rx-dl-toolbar">
-            <div class="rx-dl-searchwrap">
-              ${iconSearch}
-              <input id="rx-dl-search-input" type="text" placeholder="Type to search..." value="${escapeHtml(state.query)}" />
-              ${state.query ? `<button class="rx-dl-clearbtn" id="rx-dl-clear-btn">${iconClose}</button>` : ''}
-            </div>
-            <div class="rx-dl-langbar">
-              <button class="rx-dl-langbtn ${state.lang === 'ALL' ? 'active' : ''}" data-rx-lang="ALL">All</button>
-              <button class="rx-dl-langbtn ${state.lang === 'SUB' ? 'active' : ''}" data-rx-lang="SUB">SUB</button>
-              <button class="rx-dl-langbtn ${state.lang === 'DUB' ? 'active' : ''}" data-rx-lang="DUB">DUB</button>
+    let shell = container.querySelector('.rx-dl-root');
+    if (!shell) {
+      container.innerHTML = `
+        <div class="rx-dl-root">
+          <div class="rx-dl-hero">
+            <h1 class="rx-dl-title">Downloads</h1>
+            <p class="rx-dl-sub" id="rx-dl-sub-el"></p>
+            <div class="rx-dl-pillbar">
+              <button class="rx-dl-pillbtn" data-rx-tab="watchlist">Watchlist</button>
+              <button class="rx-dl-pillbtn active" data-rx-tab="downloads">Downloads</button>
             </div>
           </div>
-          <div class="rx-dl-meta-row">
-            <div><strong>${groups.length}</strong> anime in downloads</div>
-            ${queueBtnHtml}
+          <div class="rx-dl-body">
+            <div class="rx-dl-toolbar">
+              <div class="rx-dl-searchwrap">
+                ${iconSearch}
+                <input id="rx-dl-search-input" type="text" placeholder="Type to search..." value="${escapeHtml(state.query)}" />
+                <button class="rx-dl-clearbtn" id="rx-dl-clear-btn" style="display:none;">${iconClose}</button>
+              </div>
+              <div class="rx-dl-langbar">
+                <button class="rx-dl-langbtn" data-rx-lang="ALL">All</button>
+                <button class="rx-dl-langbtn" data-rx-lang="SUB">SUB</button>
+                <button class="rx-dl-langbtn" data-rx-lang="DUB">DUB</button>
+              </div>
+            </div>
+            <div class="rx-dl-meta-row" id="rx-dl-meta-slot"></div>
+            <div id="rx-dl-grid-slot"></div>
           </div>
-          ${gridHtml}
         </div>
-      </div>
-    `;
-
-    // Wire inputs & buttons
-    const searchEl = container.querySelector('#rx-dl-search-input');
-    if (searchEl) {
-      searchEl.addEventListener('input', (e) => {
-        const pos = e.target.selectionStart;
-        state.query = e.target.value;
-        render(container, state.lastData, state.lastOpts);
-        const nextInput = container.querySelector('#rx-dl-search-input');
-        if (nextInput) {
-          nextInput.focus();
-          try { nextInput.setSelectionRange(pos, pos); } catch (_) {}
-        }
+      `;
+      const searchEl = container.querySelector('#rx-dl-search-input');
+      if (searchEl) {
+        searchEl.addEventListener('input', (e) => {
+          state.query = e.target.value;
+          render(container, state.lastData, state.lastOpts);
+        });
+      }
+      const clearBtn = container.querySelector('#rx-dl-clear-btn');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          state.query = '';
+          const inp = container.querySelector('#rx-dl-search-input');
+          if (inp) inp.value = '';
+          render(container, state.lastData, state.lastOpts);
+        });
+      }
+      container.querySelectorAll('[data-rx-lang]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.lang = btn.getAttribute('data-rx-lang') || 'ALL';
+          render(container, state.lastData, state.lastOpts);
+        });
       });
+      const wlBtn = container.querySelector('[data-rx-tab="watchlist"]');
+      if (wlBtn) {
+        wlBtn.addEventListener('click', () => {
+          const liveCfg = state.lastOpts || {};
+          const liveOff = (typeof window.__REANIMEX_IS_ONLINE__ === 'boolean')
+            ? !window.__REANIMEX_IS_ONLINE__
+            : (Boolean(liveCfg.isOffline) && !navigator.onLine);
+          if (liveOff) {
+            showToast("You're offline — connect to the internet to browse");
+          } else if (typeof liveCfg.onCloseToWatchlist === 'function') {
+            liveCfg.onCloseToWatchlist();
+          } else {
+            postBridge('navigateOnlinePath', { path: '/watchlist' });
+          }
+        });
+      }
     }
-    const clearBtn = container.querySelector('#rx-dl-clear-btn');
-    if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        state.query = '';
-        render(container, state.lastData, state.lastOpts);
-      });
+
+    const subEl = container.querySelector('#rx-dl-sub-el');
+    if (subEl) subEl.textContent = isOffline ? 'Offline mode · Watch your saved anime' : 'Manage and watch your offline anime';
+    const clearBtnLive = container.querySelector('#rx-dl-clear-btn');
+    if (clearBtnLive) clearBtnLive.style.display = state.query ? 'inline-flex' : 'none';
+    const searchLive = container.querySelector('#rx-dl-search-input');
+    if (searchLive && document.activeElement !== searchLive && searchLive.value !== state.query) {
+      searchLive.value = state.query;
     }
     container.querySelectorAll('[data-rx-lang]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.lang = btn.getAttribute('data-rx-lang') || 'ALL';
-        render(container, state.lastData, state.lastOpts);
-      });
+      btn.classList.toggle('active', (btn.getAttribute('data-rx-lang') || 'ALL') === state.lang);
     });
-    const wlBtn = container.querySelector('[data-rx-tab="watchlist"]');
-    if (wlBtn) {
-      wlBtn.addEventListener('click', () => {
-        const liveOffline = (typeof window.__REANIMEX_IS_ONLINE__ === 'boolean')
-          ? !window.__REANIMEX_IS_ONLINE__
-          : (isOffline && !navigator.onLine);
-        if (liveOffline) {
-          showToast("You're offline — connect to the internet to browse");
-        } else if (typeof cfg.onCloseToWatchlist === 'function') {
-          cfg.onCloseToWatchlist();
-        } else {
-          postBridge('navigateOnlinePath', { path: '/watchlist' });
-        }
-      });
+    const metaSlot = container.querySelector('#rx-dl-meta-slot');
+    if (metaSlot) {
+      metaSlot.innerHTML = `<div><strong>${groups.length}</strong> anime in downloads</div>${queueBtnHtml}`;
     }
+    const gridSlot = container.querySelector('#rx-dl-grid-slot');
+    if (gridSlot) {
+      gridSlot.innerHTML = gridHtml;
+    }
+
+    // Wire dynamic buttons inside meta/grid
     const qBtn = container.querySelector('[data-rx-toggle-queue]');
     if (qBtn) {
       qBtn.addEventListener('click', () => postBridge('toggleDownloadQueuePause', {}));

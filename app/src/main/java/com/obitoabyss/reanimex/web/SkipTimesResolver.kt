@@ -26,16 +26,24 @@ data class ResolvedSkipTimes(
  * 2) Queries AniSkip v2 (op/ed/mixed-op/mixed-ed) and merges any missing Outro/Intro from IntroDB.
  */
 object SkipTimesResolver {
-    private val malIdCache = ConcurrentHashMap<String, Int>()
-    private val episodeSkipCache = ConcurrentHashMap<String, ResolvedSkipTimes>()
+    private const val NEGATIVE_TTL_MS = 30L * 60L * 1000L
+    private val RE_WATCH_PREFIX = Regex("""^watch\s+""", RegexOption.IGNORE_CASE)
+    private val RE_EP_SUFFIX = Regex("""\s+episode\s+\d+.*$""", RegexOption.IGNORE_CASE)
+    private val RE_SITE_SUFFIX = Regex("""\s*[-|·]\s*re:?anime.*$""", RegexOption.IGNORE_CASE)
+    private val RE_TAG_SUFFIX = Regex("""\s*\((?:sub|dub|uncensored)\)\s*$""", RegexOption.IGNORE_CASE)
+    private val malIdCache = ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val episodeSkipCache = ConcurrentHashMap<String, Pair<ResolvedSkipTimes, Long>>()
 
     suspend fun resolve(title: String, epNumStr: String, fastTimeout: Boolean = false): ResolvedSkipTimes = withContext(Dispatchers.IO) {
         val cleanTitle = cleanAnimeTitle(title)
         val epNum = epNumStr.trim().removePrefix("ep").toDoubleOrNull()?.toInt() ?: return@withContext ResolvedSkipTimes()
         if (cleanTitle.isBlank() || epNum <= 0) return@withContext ResolvedSkipTimes()
 
+        val now = System.currentTimeMillis()
         val epCacheKey = "${cleanTitle.lowercase()}|$epNum"
-        episodeSkipCache[epCacheKey]?.let { return@withContext it }
+        episodeSkipCache[epCacheKey]?.let { (cached, expiresAt) ->
+            if (expiresAt == Long.MAX_VALUE || now < expiresAt) return@withContext cached
+        }
 
         val malId = resolveMalId(cleanTitle, fastTimeout)
         var introS = -1.0
@@ -70,25 +78,27 @@ object SkipTimesResolver {
         }
 
         val merged = ResolvedSkipTimes(introS, introE, outroS, outroE)
-        if (merged.hasAny) {
-            if (episodeSkipCache.size > 400) episodeSkipCache.clear()
-            episodeSkipCache[epCacheKey] = merged
-        }
+        if (episodeSkipCache.size > 400) episodeSkipCache.clear()
+        val ttl = if (merged.hasAny) Long.MAX_VALUE else (now + NEGATIVE_TTL_MS)
+        episodeSkipCache[epCacheKey] = merged to ttl
         merged
     }
 
     private fun cleanAnimeTitle(raw: String): String {
         return raw.trim()
-            .replace(Regex("""^watch\s+""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+episode\s+\d+.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s*[-|·]\s*re:?anime.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s*\((?:sub|dub|uncensored)\)\s*$""", RegexOption.IGNORE_CASE), "")
+            .replace(RE_WATCH_PREFIX, "")
+            .replace(RE_EP_SUFFIX, "")
+            .replace(RE_SITE_SUFFIX, "")
+            .replace(RE_TAG_SUFFIX, "")
             .trim()
     }
 
     private fun resolveMalId(cleanTitle: String, fastTimeout: Boolean = false): Int {
+        val now = System.currentTimeMillis()
         val key = cleanTitle.lowercase()
-        malIdCache[key]?.let { return it }
+        malIdCache[key]?.let { (id, expiresAt) ->
+            if (expiresAt == Long.MAX_VALUE || now < expiresAt) return id
+        }
 
         // Try AniList GraphQL first (returns idMal cleanly)
         val alId = runCatching {
@@ -113,10 +123,10 @@ object SkipTimesResolver {
             } finally {
                 conn.disconnect()
             }
-        }.getOrDefault(-1)
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(-1)
 
         if (alId > 0) {
-            malIdCache[key] = alId
+            malIdCache[key] = alId to Long.MAX_VALUE
             return alId
         }
 
@@ -126,9 +136,13 @@ object SkipTimesResolver {
             val body = httpGet("https://api.jikan.moe/v4/anime?q=$enc&limit=1", fastTimeout) ?: return@runCatching -1
             val data = JSONObject(body).optJSONArray("data") ?: return@runCatching -1
             data.optJSONObject(0)?.optInt("mal_id", -1) ?: -1
-        }.getOrDefault(-1)
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(-1)
 
-        if (jikanId > 0) malIdCache[key] = jikanId
+        if (jikanId > 0) {
+            malIdCache[key] = jikanId to Long.MAX_VALUE
+        } else {
+            malIdCache[key] = -1 to (now + NEGATIVE_TTL_MS)
+        }
         return jikanId
     }
 
@@ -154,7 +168,7 @@ object SkipTimesResolver {
                 }
             }
             ResolvedSkipTimes(iS, iE, oS, oE)
-        }.getOrDefault(ResolvedSkipTimes())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(ResolvedSkipTimes())
     }
 
     private fun fetchIntroDb(cleanTitle: String, epNum: Int, fastTimeout: Boolean = false): ResolvedSkipTimes {
@@ -176,7 +190,7 @@ object SkipTimesResolver {
                 }
             }
             ResolvedSkipTimes(iS, iE, oS, oE)
-        }.getOrDefault(ResolvedSkipTimes())
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(ResolvedSkipTimes())
     }
 
     private fun httpGet(url: String, fastTimeout: Boolean = false): String? {

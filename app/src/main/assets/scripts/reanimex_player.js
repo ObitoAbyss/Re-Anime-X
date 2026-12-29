@@ -96,10 +96,13 @@
             const rec = { t: Date.now(), kind: 'fetch', method, url: String(url).slice(0, 300), status: res.status, ms, contentType: ct.slice(0, 80) };
             pushNet(rec);
             pushTimeline('fetch', { method, url: String(url).slice(0, 160), status: res.status, ms });
-            if (/json|text|javascript|xml/i.test(ct) && !/\.m3u8|\.ts/i.test(url)) {
+            const isJsonCt = /json/i.test(ct);
+            const isWsTicket = String(url).includes('/api/v1/user/ws-ticket') && !String(url).includes('scope=watch');
+            const shouldReadBody = (isRecording ? /json|text|javascript|xml/i.test(ct) : (isJsonCt || isWsTicket)) && !/\.m3u8|\.ts/i.test(url);
+            if (shouldReadBody) {
               try {
                 res.clone().text().then((body) => {
-                  rec.preview = String(body || '').slice(0, 260);
+                  if (isRecording) rec.preview = String(body || '').slice(0, 260);
                   // Sniff ALL subtitle tracks + intro/outro {start, end} from stream source JSON
                   if (/json/i.test(ct) && body && (body.includes('"tracks"') || body.includes('"subtitles"') || body.includes('"intro"') || body.includes('"available_fonts"'))) {
                     try {
@@ -185,11 +188,11 @@
           try {
             const info = this.__rxNet || { method: 'GET', url: '' };
             const ct = this.getResponseHeader('content-type') || '';
-            const preview = (this.responseType === '' || this.responseType === 'text') && /json|text/i.test(ct)
+            const preview = isRecording && (this.responseType === '' || this.responseType === 'text') && /json|text/i.test(ct)
               ? String(this.responseText || '').slice(0, 220) : '';
             pushNet({ t: Date.now(), kind: 'xhr', method: info.method, url: info.url, status: this.status, ms: Math.round(performance.now() - started), contentType: ct.slice(0, 80), preview });
           } catch (_) {}
-        });
+        }, { once: true });
         return origSend.apply(this, arguments);
       };
     } catch (_) {}
@@ -487,8 +490,9 @@
             const seenUrls = new Set();
             const meta = { introStart: -1, introEnd: -1, outroStart: -1, outroEnd: -1 };
             collectSubsFromObj(parsed, 0, out, seenUrls, meta);
-            const fontMatches = text.match(/https?:\/\/[^"'\s<>]+?\.(?:ttf|otf|woff2?)(?:\?[^"'\s<>]*)?/gi) || [];
-            const fontUrls = Array.from(new Set(fontMatches)).slice(0, 16);
+            const mayHaveFont = text.includes('.ttf') || text.includes('.otf') || text.includes('.woff');
+            const fontMatches = mayHaveFont ? (text.match(/https?:\/\/[^"'\s<>]+?\.(?:ttf|otf|woff2?)(?:\?[^"'\s<>]*)?/gi) || []) : [];
+            const fontUrls = fontMatches.length > 0 ? Array.from(new Set(fontMatches)).slice(0, 16) : [];
             if (out.length > 0 || fontUrls.length > 0 || meta.introStart >= 0 || meta.outroStart >= 0) {
               const sig = out.map(x => x.url).join('|') + '#' + fontUrls.join('|') + '#' + meta.introStart + ':' + meta.outroStart;
               if (sig !== lastSubSig) {
@@ -1110,7 +1114,7 @@
       } else {
         setTimeout(runSync, 250);
       }
-      setInterval(runSync, 15000);
+      setInterval(() => { if (!document.hidden) runSync(); }, 15000);
     } catch (_) {}
   })();
 
@@ -4202,11 +4206,15 @@
           };
           window.addEventListener('message', onWindowAck);
           if (window.top === window.self) {
-            const prevTopAck = window.__reanimexHandleBridgeAck;
-            window.__reanimexHandleBridgeAck = (ack) => {
-              if (typeof prevTopAck === 'function') try { prevTopAck(ack); } catch (_) {}
-              handleAckMessage(ack);
-            };
+            if (!window.__reanimexTopAckHandlers) {
+              window.__reanimexTopAckHandlers = new Set();
+              window.__reanimexHandleBridgeAck = (ack) => {
+                window.__reanimexTopAckHandlers.forEach((fn) => {
+                  try { fn(ack); } catch (_) {}
+                });
+              };
+            }
+            window.__reanimexTopAckHandlers.add(handleAckMessage);
           }
 
           const sendWithAck = (msgType, bridgeAction, payload, timeoutMs) => new Promise((resolve) => {
@@ -4501,6 +4509,12 @@
               }
               pendingAckWaiters.clear();
               window.removeEventListener('message', onWindowAck);
+              if (baseCfg.isBackgroundDownloadOnly) {
+                try { window.removeEventListener('message', onBgQualitySelectMsg); } catch (_) {}
+              }
+              if (window.__reanimexTopAckHandlers) {
+                window.__reanimexTopAckHandlers.delete(handleAckMessage);
+              }
               if (activeHlsInst === inst) {
                 activeHlsGen += 1;
                 lastVideoTrack = null;
@@ -5001,6 +5015,7 @@
             if (loaded.__rxApplyingBar) return;
             try { window.__rxSyncGrayBufferedBar(); } catch (_) {}
           });
+          loaded.__rxBarObs = obs;
           obs.observe(loaded, { attributes: true, attributeFilter: ['style'] });
         } catch (_) {}
       }
@@ -5025,13 +5040,21 @@
       const targetWidth = mergedPct.toFixed(1) + '%';
       loaded.__rxApplyingBar = true;
       try {
-        loaded.style.setProperty('width', targetWidth, 'important');
-        loaded.style.setProperty('opacity', '1', 'important');
-        const bg = window.getComputedStyle ? window.getComputedStyle(loaded).backgroundColor : '';
-        if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
-          loaded.style.setProperty('background-color', 'rgba(255, 255, 255, 0.35)', 'important');
+        if (loaded.style.width !== targetWidth) {
+          loaded.style.setProperty('width', targetWidth, 'important');
+        }
+        if (loaded.style.opacity !== '1') {
+          loaded.style.setProperty('opacity', '1', 'important');
+        }
+        if (!loaded.__rxBgChecked) {
+          loaded.__rxBgChecked = true;
+          const bg = window.getComputedStyle ? window.getComputedStyle(loaded).backgroundColor : '';
+          if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') {
+            loaded.style.setProperty('background-color', 'rgba(255, 255, 255, 0.35)', 'important');
+          }
         }
       } finally {
+        try { if (loaded.__rxBarObs) loaded.__rxBarObs.takeRecords(); } catch (_) {}
         loaded.__rxApplyingBar = false;
       }
     } catch (_) {}
@@ -6776,5 +6799,10 @@
   document.addEventListener('pause', () => pushVideoState(true), true);
   document.addEventListener('seeked', () => pushVideoState(true), true);
   document.addEventListener('loadedmetadata', () => pushVideoState(true), true);
-  setInterval(() => pushVideoState(false), 4000);
+  setInterval(() => {
+    if (document.hidden) return;
+    const v = document.querySelector('video');
+    if (!v || v.paused || v.ended) return;
+    pushVideoState(false);
+  }, 4000);
 })();

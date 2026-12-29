@@ -373,6 +373,7 @@ class MainActivity : FragmentActivity() {
     private var onUpdateInlineRectCallback: ((Float, Float, Float, Float, Float) -> Unit)? = null
     private var onClearInlineOfflineCallback: (() -> Unit)? = null
     private var onWebOverlayActiveCallback: ((Boolean) -> Unit)? = null
+    private var bootInitialSettings: com.obitoabyss.reanimex.data.AppSettings? = null
     private val pendingOpenDownloadsState = mutableStateOf(false)
     private val pendingOpenUpdateState = mutableStateOf(false)
 
@@ -1837,6 +1838,7 @@ class MainActivity : FragmentActivity() {
 
         sitePrefs = SitePrefs(applicationContext)
         val initialSettings = sitePrefs.load()
+        bootInitialSettings = initialSettings
 
         adBlocker = AdBlocker(applicationContext)
         debugLogger = DebugLogger(applicationContext)
@@ -1876,7 +1878,7 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             offlineChromeBitmapsState.value = OfflineChromeCache.loadCachedBitmaps(applicationContext)
         }
-        val bootSettings = sitePrefs.load()
+        val bootSettings = initialSettings
         discordRpcManager = DiscordRpcManager(debugLogger, isNetworkValidated = { isNetworkValidated() })
         discordRpcManager.updateConfig(bootSettings.discordRpc)
         hlsPrefetchEngine.setDownloadWorkerCount(bootSettings.downloadWorkerCount)
@@ -2095,7 +2097,7 @@ class MainActivity : FragmentActivity() {
     @Composable
     private fun ReAnimeXApp() {
         val scope = rememberCoroutineScope()
-        var settings by remember { mutableStateOf(sitePrefs.load()) }
+        var settings by remember { mutableStateOf(bootInitialSettings ?: sitePrefs.load()) }
         var hlsCacheBytes by remember { mutableLongStateOf(0L) }
         var hlsPinnedCount by remember { mutableIntStateOf(0) }
         var episodeDownloads by remember { mutableStateOf<List<EpisodeDownloadMeta>>(emptyList()) }
@@ -2103,7 +2105,7 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) {
             hlsPrefetchEngine.offlineEpisodesFlow.collect { list ->
                 if (list.isNotEmpty() || episodeDownloads.isNotEmpty()) {
-                    episodeDownloads = withContext(Dispatchers.IO) { hlsPrefetchEngine.getEpisodeDownloads(refreshDiskStats = false) }
+                    episodeDownloads = list
                 }
             }
         }
@@ -2746,16 +2748,8 @@ class MainActivity : FragmentActivity() {
         activeInlineOffline?.takeIf { activeOfflinePlay == null }?.let { inlineSess ->
             val density = LocalDensity.current
             val isFull = isOfflineLandscape || isInPipMode
-            val liveScrollY = activeWebViewScrollYHolder.intValue
-            val liveTopPx = inlineSess.docTopPx - liveScrollY.toFloat()
             val clipTopPx = if (isFull) 0f else inlineSess.navBarPx.coerceAtLeast(0f)
-            val isScrolledOffTop = !isFull && (liveTopPx + inlineSess.heightPx) <= clipTopPx
             val isOccludedByWebOverlay = !isFull && webOverlayActive
-            val animatedStretchY by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = if (isFull) 1f else activeWebViewStretchYHolder.value,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "inlineOverscrollStretch"
-            )
             val clipTopDp = with(density) { clipTopPx.toDp() }
             val boxMod = if (isFull) {
                 Modifier.fillMaxSize()
@@ -2764,6 +2758,7 @@ class MainActivity : FragmentActivity() {
                 val hDp = with(density) { inlineSess.heightPx.coerceAtLeast(90f).toDp() }
                 Modifier
                     .offset {
+                        val liveTopPx = inlineSess.docTopPx - activeWebViewScrollYHolder.intValue.toFloat()
                         IntOffset(
                             kotlin.math.round(inlineSess.leftPx).toInt(),
                             kotlin.math.round(liveTopPx - clipTopPx).toInt()
@@ -2771,8 +2766,10 @@ class MainActivity : FragmentActivity() {
                     }
                     .size(width = wDp, height = hDp)
                     .graphicsLayer {
+                        val liveTopPx = inlineSess.docTopPx - activeWebViewScrollYHolder.intValue.toFloat()
+                        val isScrolledOffTop = (liveTopPx + inlineSess.heightPx) <= clipTopPx
                         alpha = if (isScrolledOffTop || isOccludedByWebOverlay) 0f else 1f
-                        scaleY = animatedStretchY
+                        scaleY = activeWebViewStretchYHolder.value
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     }
             }
@@ -3054,7 +3051,7 @@ class MainActivity : FragmentActivity() {
             val blurRadiusPx = with(density) { 18.dp.toPx() }.toInt().coerceIn(24, 64)
             val touchSlop = remember { android.view.ViewConfiguration.get(this@MainActivity).scaledTouchSlop }
 
-            DisposableEffect(containerWidthPx, containerHeightPx, settings.fabDockedRight, fixedYRatio, blurUiActive) {
+            DisposableEffect(containerWidthPx, containerHeightPx, blurUiActive) {
                 val dialog = android.app.Dialog(this@MainActivity, android.R.style.Theme_Translucent_NoTitleBar)
                 dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
                 dialog.setCancelable(false)
@@ -3283,10 +3280,8 @@ class MainActivity : FragmentActivity() {
                                 val targetX = if (snapRight) (containerWidthPx - finalW).coerceAtLeast(0f) else 0f
                                 val targetY = curY.coerceIn(minY, maxY)
                                 val yRatio = (targetY / containerHeightPx).coerceIn(0.08f, 0.82f)
-                                settings = sitePrefs.saveFabPosition(snapRight, yRatio)
                                 val fromX = curX
                                 applyWindowBounds(fromX, targetY, finalW, finalH)
-                                pillContentView.invalidate()
                                 snapAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
                                     duration = 200L
                                     interpolator = android.view.animation.DecelerateInterpolator()
@@ -3294,6 +3289,11 @@ class MainActivity : FragmentActivity() {
                                         val f = va.animatedValue as Float
                                         applyWindowBounds(fromX + (targetX - fromX) * f, targetY, finalW, finalH)
                                     }
+                                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                                            settings = sitePrefs.saveFabPosition(snapRight, yRatio)
+                                        }
+                                    })
                                     start()
                                 }
                             }

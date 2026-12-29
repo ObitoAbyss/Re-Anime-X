@@ -287,16 +287,18 @@ object MkvPacker {
                 var clusterInitialized = false
                 val clusterBuf = ByteArrayOutputStream(256 * 1024)
                 var currentClusterRelPos = tmpOut.length() - segmentDataStart
+                var bytesWritten = tmpOut.length()
 
                 fun flushCluster() {
                     if (clusterBuf.size() == 0) return
-                    val payload = clusterBuf.toByteArray()
-                    out.write(byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75)) // Cluster ID
-                    out.write(encodeVintSize(payload.size.toLong()))
-                    out.write(payload)
+                    val sizeBytes = encodeVintSize(clusterBuf.size().toLong())
+                    out.write(CLUSTER_ID_BYTES)
+                    out.write(sizeBytes)
+                    clusterBuf.writeTo(out)
+                    bytesWritten += CLUSTER_ID_BYTES.size + sizeBytes.size + clusterBuf.size()
                     clusterBuf.reset()
                     out.flush()
-                    currentClusterRelPos = tmpOut.length() - segmentDataStart
+                    currentClusterRelPos = bytesWritten - segmentDataStart
                 }
 
                 fun startCluster(tsMs: Long, recordCue: Boolean) {
@@ -488,19 +490,28 @@ object MkvPacker {
         val pkt = ByteArray(188)
         BufferedInputStream(FileInputStream(tsFile), 64 * 1024).use { inp ->
             while (bytesScanned < maxProbeBytes) {
-                val b0 = inp.read()
-                if (b0 < 0) break
-                bytesScanned++
-                if (b0 != 0x47) continue
-                pkt[0] = 0x47
-                var off = 1
+                var off = 0
                 while (off < 188) {
                     val n = inp.read(pkt, off, 188 - off)
                     if (n <= 0) break
                     off += n
-                    bytesScanned += n
                 }
                 if (off < 188) break
+                if (pkt[0] != 0x47.toByte()) {
+                    val syncIdx = (1 until 188).firstOrNull { pkt[it] == 0x47.toByte() } ?: -1
+                    if (syncIdx < 0) { bytesScanned += 188; continue }
+                    val rem = 188 - syncIdx
+                    System.arraycopy(pkt, syncIdx, pkt, 0, rem)
+                    var rOff = rem
+                    while (rOff < 188) {
+                        val n = inp.read(pkt, rOff, 188 - rOff)
+                        if (n <= 0) break
+                        rOff += n
+                    }
+                    if (rOff < 188) break
+                    bytesScanned += syncIdx
+                }
+                bytesScanned += 188
 
                 val pusi = (pkt[1].toInt() and 0x40) != 0
                 val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
@@ -680,16 +691,7 @@ object MkvPacker {
 
         private fun readPacket() {
             while (true) {
-                val b0 = inp.read()
-                if (b0 < 0) {
-                    eof = true
-                    if (videoPid > 0) flushVideo()
-                    if (audioPid > 0) flushAudio()
-                    return
-                }
-                if (b0 != 0x47) continue
-                pkt[0] = 0x47
-                var off = 1
+                var off = 0
                 while (off < 188) {
                     val n = inp.read(pkt, off, 188 - off)
                     if (n <= 0) {
@@ -699,6 +701,22 @@ object MkvPacker {
                         return
                     }
                     off += n
+                }
+                if (pkt[0] != 0x47.toByte()) {
+                    val syncIdx = (1 until 188).firstOrNull { pkt[it] == 0x47.toByte() } ?: continue
+                    val rem = 188 - syncIdx
+                    System.arraycopy(pkt, syncIdx, pkt, 0, rem)
+                    var rOff = rem
+                    while (rOff < 188) {
+                        val n = inp.read(pkt, rOff, 188 - rOff)
+                        if (n <= 0) {
+                            eof = true
+                            if (videoPid > 0) flushVideo()
+                            if (audioPid > 0) flushAudio()
+                            return
+                        }
+                        rOff += n
+                    }
                 }
                 val pusi = (pkt[1].toInt() and 0x40) != 0
                 val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
@@ -832,8 +850,12 @@ object MkvPacker {
         return out.toByteArray() to isKey
     }
 
+    private val AAC_SAMPLE_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+    private val CLUSTER_ID_BYTES = byteArrayOf(0x1F, 0x43, 0xB6.toByte(), 0x75)
+    private val ASS_TIME_REGEX = Regex("""(\d+):(\d{2}):(\d{2})\.(\d{1,3})""")
+
     private fun extractAacConfig(raw: ByteArray, info: ProbeInfo) {
-        val sampleRates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+        val sampleRates = AAC_SAMPLE_RATES
         var off = 0
         while (off + 7 <= raw.size) {
             if ((raw[off].toInt() and 0xFF) != 0xFF || (raw[off + 1].toInt() and 0xF6) != 0xF0) {
@@ -856,7 +878,7 @@ object MkvPacker {
     }
 
     private fun extractAdtsIntoQueue(raw: ByteArray, basePtsMs: Long, queue: ArrayDeque<PesSample>) {
-        val sampleRates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+        val sampleRates = AAC_SAMPLE_RATES
         var off = 0
         var frameIdx = 0
         while (off + 7 <= raw.size) {
@@ -946,7 +968,7 @@ object MkvPacker {
     }
 
     private fun parseAssMs(ts: String): Long? {
-        val m = Regex("""(\d+):(\d{2}):(\d{2})\.(\d{1,3})""").matchEntire(ts) ?: return null
+        val m = ASS_TIME_REGEX.matchEntire(ts) ?: return null
         val h = m.groupValues[1].toLongOrNull() ?: return null
         val min = m.groupValues[2].toLongOrNull() ?: return null
         val sec = m.groupValues[3].toLongOrNull() ?: return null

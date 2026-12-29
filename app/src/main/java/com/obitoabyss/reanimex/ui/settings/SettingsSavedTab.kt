@@ -214,9 +214,6 @@ internal fun SettingsSavedTab(
     val installingExtensionPkg = state.installingExtensionPkg
     val installingExtensionProgress = state.installingExtensionProgress
 
-    // Isolated 250ms progress collection: only this tab recomposes during active downloads!
-    val downloadProgressMap by state.downloadProgressFlow.collectAsState()
-
     val onUpdateDownloadMethod = actions.onUpdateDownloadMethod
     val onSaveExtensionRepoUrl = actions.onSaveExtensionRepoUrl
     val onSelectPreferredExtension = actions.onSelectPreferredExtension
@@ -594,25 +591,34 @@ internal fun SettingsSavedTab(
             !inQueue && !ep.isDownloading && (ep.totalBytes > 64 * 1024L || ep.downloadedSegments > 0)
         }
     }
-    val savedBytes = completedEpisodes.sumOf { it.totalBytes }
+    val savedBytes = remember(completedEpisodes) { completedEpisodes.sumOf { it.totalBytes } }
     val totalStorageBytes = savedBytes + hlsCacheBytes
     val savedRatio = if (totalStorageBytes > 0L) (savedBytes.toFloat() / totalStorageBytes.toFloat()).coerceIn(0f, 1f) else 0f
 
-    val qSummary = buildString {
-        append(if (settings.downloadQuality == SitePrefs.DL_QUALITY_AUTO) "Auto" else settings.downloadQuality)
-        append(" · ")
-        append(if (settings.downloadAllAudio) "All Audio" else "Active Audio")
-        append(" · ")
-        append(
-            when (settings.downloadSubsMode) {
-                SitePrefs.DL_SUBS_EN -> "Eng Subs"
-                SitePrefs.DL_SUBS_NONE -> "No Subs"
-                else -> "All Subs"
-            }
-        )
-        append(" · ${DownloadSpeedTier.fromWorkerCount(settings.downloadWorkerCount).label}")
-        if (settings.downloadWifiOnly) append(" · Wi-Fi")
-        if (settings.localProxyFallbackEnabled) append(" · Proxy")
+    val qSummary = remember(
+        settings.downloadQuality,
+        settings.downloadAllAudio,
+        settings.downloadSubsMode,
+        settings.downloadWorkerCount,
+        settings.downloadWifiOnly,
+        settings.localProxyFallbackEnabled
+    ) {
+        buildString {
+            append(if (settings.downloadQuality == SitePrefs.DL_QUALITY_AUTO) "Auto" else settings.downloadQuality)
+            append(" · ")
+            append(if (settings.downloadAllAudio) "All Audio" else "Active Audio")
+            append(" · ")
+            append(
+                when (settings.downloadSubsMode) {
+                    SitePrefs.DL_SUBS_EN -> "Eng Subs"
+                    SitePrefs.DL_SUBS_NONE -> "No Subs"
+                    else -> "All Subs"
+                }
+            )
+            append(" · ${DownloadSpeedTier.fromWorkerCount(settings.downloadWorkerCount).label}")
+            if (settings.downloadWifiOnly) append(" · Wi-Fi")
+            if (settings.localProxyFallbackEnabled) append(" · Proxy")
+        }
     }
 
     // Storage & Download Options Overview Card
@@ -734,47 +740,21 @@ internal fun SettingsSavedTab(
     }
 
     // Segmented Library / Queue Switcher (deduplicated by episodeKey)
-    fun resolveEffectiveQueueStatus(item: QueuedDownloadItem): DownloadStatus {
-        val lv = downloadProgressMap[item.episodeKey]
-        return when {
-            item.status == DownloadStatus.PAUSED -> DownloadStatus.PAUSED
-            item.status == DownloadStatus.FAILED -> DownloadStatus.FAILED
-            lv?.status == DownloadStatus.PACKING_MKV -> DownloadStatus.PACKING_MKV
-            lv?.status == DownloadStatus.DOWNLOADING -> DownloadStatus.DOWNLOADING
-            else -> item.status
-        }
-    }
     val dedupedDownloadQueue = remember(downloadQueue) { downloadQueue.distinctBy { it.episodeKey } }
-    val failedQueueCount = dedupedDownloadQueue.count { it.status == DownloadStatus.FAILED }
-    val activeQueueCount = dedupedDownloadQueue.count { q ->
-        val st = resolveEffectiveQueueStatus(q)
-        st == DownloadStatus.DOWNLOADING || st == DownloadStatus.PACKING_MKV
-    }
-    val queueBadgeColor = when {
-        activeQueueCount > 0 -> LimeAccent
-        isQueuePaused && dedupedDownloadQueue.isNotEmpty() -> Color(0xFFFACC15)
-        failedQueueCount > 0 -> DangerRed
-        savedSubTab == 1 -> LimeAccent
-        else -> TextMuted
-    }
-    ReAnimeIconPillBar(
-        items = listOf(
-            "Library" to null,
-            "Queue" to null
-        ),
-        selectedIndex = savedSubTab,
-        onSelectIndex = { savedSubTab = it },
-        height = 38.dp,
-        badges = listOf(
-            completedEpisodes.size to (if (savedSubTab == 0) LimeAccent else TextMuted),
-            dedupedDownloadQueue.size to queueBadgeColor
-        )
+    SavedQueuePillBar(
+        downloadProgressFlow = state.downloadProgressFlow,
+        dedupedDownloadQueue = dedupedDownloadQueue,
+        completedCount = completedEpisodes.size,
+        isQueuePaused = isQueuePaused,
+        savedSubTab = savedSubTab,
+        onSelectSubTab = { savedSubTab = it }
     )
 
     if (savedSubTab == 1) {
         // ======================================================
-        // QUEUE MANAGER VIEW
+        // QUEUE MANAGER VIEW (isolated progress collector leaf!)
         // ======================================================
+        val downloadProgressMap by state.downloadProgressFlow.collectAsState()
         if (dedupedDownloadQueue.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -799,6 +779,20 @@ internal fun SettingsSavedTab(
             }
         } else {
             // Queue Toolbar
+            val failedQueueCount = remember(dedupedDownloadQueue) {
+                dedupedDownloadQueue.count { it.status == DownloadStatus.FAILED }
+            }
+            val activeQueueCount = dedupedDownloadQueue.count { q ->
+                val lv = downloadProgressMap[q.episodeKey]
+                val st = when {
+                    q.status == DownloadStatus.PAUSED -> DownloadStatus.PAUSED
+                    q.status == DownloadStatus.FAILED -> DownloadStatus.FAILED
+                    lv?.status == DownloadStatus.PACKING_MKV -> DownloadStatus.PACKING_MKV
+                    lv?.status == DownloadStatus.DOWNLOADING -> DownloadStatus.DOWNLOADING
+                    else -> q.status
+                }
+                st == DownloadStatus.DOWNLOADING || st == DownloadStatus.PACKING_MKV
+            }
             val queueHeadline = when {
                 isQueuePaused -> "Paused · ${downloadQueue.size} in queue"
                 activeQueueCount > 0 -> "Downloading $activeQueueCount of ${downloadQueue.size}"
@@ -1238,9 +1232,11 @@ internal fun SettingsSavedTab(
                 }
             }
         } else {
-            val grouped = completedEpisodes.groupBy { it.title.ifBlank { it.slug } }
+            val grouped = remember(completedEpisodes) {
+                completedEpisodes.groupBy { it.title.ifBlank { it.slug } }
+            }
             grouped.forEach { (animeTitle, eps) ->
-                val isExpanded = expandedAnime.getOrPut(animeTitle) { false }
+                val isExpanded = expandedAnime[animeTitle] ?: false
                 val groupBytes = eps.sumOf { it.totalBytes }
                 val posterUrl = eps.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
                 val langsLabel = eps.map { it.lang.uppercase() }.distinct().joinToString(" / ")
@@ -1312,7 +1308,10 @@ internal fun SettingsSavedTab(
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(Modifier.fillMaxWidth()) {
-                            eps.sortedWith(compareBy({ it.ep.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.ep })).forEach { item ->
+                            val sortedEps = remember(eps) {
+                                eps.sortedWith(compareBy({ it.ep.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.ep }))
+                            }
+                            sortedEps.forEach { item ->
                                 ReDivider()
                                 Row(
                                     modifier = Modifier
@@ -1711,6 +1710,52 @@ internal fun DownloadOptionsSubPage(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun SavedQueuePillBar(
+    downloadProgressFlow: kotlinx.coroutines.flow.StateFlow<Map<String, DownloadProgressState>>,
+    dedupedDownloadQueue: List<QueuedDownloadItem>,
+    completedCount: Int,
+    isQueuePaused: Boolean,
+    savedSubTab: Int,
+    onSelectSubTab: (Int) -> Unit
+) {
+    val downloadProgressMap by downloadProgressFlow.collectAsState()
+    val failedQueueCount = remember(dedupedDownloadQueue) {
+        dedupedDownloadQueue.count { it.status == DownloadStatus.FAILED }
+    }
+    val activeQueueCount = dedupedDownloadQueue.count { q ->
+        val lv = downloadProgressMap[q.episodeKey]
+        val st = when {
+            q.status == DownloadStatus.PAUSED -> DownloadStatus.PAUSED
+            q.status == DownloadStatus.FAILED -> DownloadStatus.FAILED
+            lv?.status == DownloadStatus.PACKING_MKV -> DownloadStatus.PACKING_MKV
+            lv?.status == DownloadStatus.DOWNLOADING -> DownloadStatus.DOWNLOADING
+            else -> q.status
+        }
+        st == DownloadStatus.DOWNLOADING || st == DownloadStatus.PACKING_MKV
+    }
+    val queueBadgeColor = when {
+        activeQueueCount > 0 -> LimeAccent
+        isQueuePaused && dedupedDownloadQueue.isNotEmpty() -> Color(0xFFFACC15)
+        failedQueueCount > 0 -> DangerRed
+        savedSubTab == 1 -> LimeAccent
+        else -> TextMuted
+    }
+    ReAnimeIconPillBar(
+        items = listOf(
+            "Library" to null,
+            "Queue" to null
+        ),
+        selectedIndex = savedSubTab,
+        onSelectIndex = onSelectSubTab,
+        height = 38.dp,
+        badges = listOf(
+            completedCount to (if (savedSubTab == 0) LimeAccent else TextMuted),
+            dedupedDownloadQueue.size to queueBadgeColor
+        )
+    )
 }
 
 

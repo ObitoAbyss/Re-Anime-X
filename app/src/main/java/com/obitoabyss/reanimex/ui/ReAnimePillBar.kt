@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +91,7 @@ fun ReAnimeIconPillBar(
     modifier: Modifier = Modifier,
     height: Dp = 36.dp,
     livePageFraction: Float? = null,
+    livePageFractionProvider: (() -> Float)? = null,
     watchlistStyle: Boolean = false,
     badges: List<Pair<Int, Color>?> = emptyList()
 ) {
@@ -101,6 +103,7 @@ fun ReAnimeIconPillBar(
     val latestSelectedIdx by rememberUpdatedState(clampedIdx)
     val latestOnSelect by rememberUpdatedState(onSelectIndex)
     val latestLiveFraction by rememberUpdatedState(livePageFraction)
+    val latestLiveFractionProvider by rememberUpdatedState(livePageFractionProvider)
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(clampedIdx.toFloat()) }
@@ -121,9 +124,11 @@ fun ReAnimeIconPillBar(
         val segWidthPx = with(density) { segWidth.toPx() }.coerceAtLeast(1f)
         val edgeSlopPx = with(density) { 6.dp.toPx() }
 
+        val hasStaticFraction = livePageFraction != null
+        val hasProvider = livePageFractionProvider != null
         val rawTarget = when {
             isDragging -> segWidth * dragFraction.coerceIn(0f, maxIdx.toFloat())
-            livePageFraction != null -> segWidth * livePageFraction.coerceIn(0f, maxIdx.toFloat())
+            hasStaticFraction -> segWidth * livePageFraction!!.coerceIn(0f, maxIdx.toFloat())
             else -> segWidth * clampedIdx
         }
 
@@ -136,12 +141,18 @@ fun ReAnimeIconPillBar(
             label = "reanimex_global_pill_offset"
         )
 
-        val pillOffset = if (isDragging || livePageFraction != null) rawTarget else animatedOffset
+        val pillOffset = if (isDragging || hasStaticFraction) rawTarget else animatedOffset
 
         // Sliding Pill Indicator (Watchlist charcoal fill + lime text, or Settings lime-tinted pill)
         Box(
             modifier = Modifier
-                .offset(x = pillOffset)
+                .graphicsLayer {
+                    translationX = when {
+                        isDragging -> segWidthPx * dragFraction.coerceIn(0f, maxIdx.toFloat())
+                        hasProvider -> segWidthPx * (latestLiveFractionProvider?.invoke() ?: clampedIdx.toFloat()).coerceIn(0f, maxIdx.toFloat())
+                        else -> pillOffset.toPx()
+                    }
+                }
                 .width(segWidth)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(7.dp))
@@ -161,7 +172,7 @@ fun ReAnimeIconPillBar(
                     var startedOnActivePill = false
                     detectHorizontalDragGestures(
                         onDragStart = { startOffset ->
-                            val currentFrac = (latestLiveFraction ?: latestSelectedIdx.toFloat())
+                            val currentFrac = (latestLiveFractionProvider?.invoke() ?: latestLiveFraction ?: latestSelectedIdx.toFloat())
                                 .coerceIn(0f, maxIdx.toFloat())
                             val pillLeft = currentFrac * segWidthPx - edgeSlopPx
                             val pillRight = (currentFrac + 1f) * segWidthPx + edgeSlopPx

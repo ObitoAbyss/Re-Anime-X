@@ -771,7 +771,7 @@ internal fun DeveloperSubPage(
                                     .padding(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                itemsIndexed(reversedLogs, key = { idx, e -> "${idx}_${e.tag}_${e.message.hashCode()}" }) { _, e ->
+                                itemsIndexed(reversedLogs, key = { _, e -> e.seqId }) { _, e ->
                                     Text(
                                         text = "[${e.tag}] ${e.message}",
                                         color = if (e.isError) DangerRed else TextMuted,

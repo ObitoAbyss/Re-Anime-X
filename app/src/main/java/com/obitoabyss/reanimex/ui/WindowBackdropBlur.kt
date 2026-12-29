@@ -137,6 +137,7 @@ fun TranslucentBlurDialog(
 
         val win = dialog.window
         if (win != null) {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, false)
             val decor = win.decorView
             decor.setViewTreeLifecycleOwner(hostView.findViewTreeLifecycleOwner())
             decor.setViewTreeViewModelStoreOwner(hostView.findViewTreeViewModelStoreOwner())
@@ -362,6 +363,19 @@ fun captureRegionBlurredBackdrop(
     }
 }
 
+private class BlurScratchBuffers {
+    var pix = IntArray(0)
+    var r = IntArray(0)
+    var g = IntArray(0)
+    var b = IntArray(0)
+    var vmin = IntArray(0)
+    var dv = IntArray(0)
+    var dvRadius = -1
+    var stack = emptyArray<IntArray>()
+}
+
+private val blurScratchBuffers = ThreadLocal.withInitial { BlurScratchBuffers() }
+
 /**
  * Fast O(W*H) Stack Blur in place — runs in ~1-2ms on a 0.22x downscaled bitmap on any Android 8-16 device.
  */
@@ -371,24 +385,34 @@ private fun fastStackBlurInPlace(bitmap: Bitmap, radiusInput: Int): Bitmap {
     val h = bitmap.height
     if (w < 2 || h < 2) return bitmap
 
-    val pix = IntArray(w * h)
+    val scratch = blurScratchBuffers.get()!!
+    val wh = w * h
+    val maxDim = max(w, h)
+    val div = radius + radius + 1
+    var divsum = (div + 1) shr 1
+    divsum *= divsum
+    if (scratch.pix.size < wh) scratch.pix = IntArray(wh)
+    if (scratch.r.size < wh) scratch.r = IntArray(wh)
+    if (scratch.g.size < wh) scratch.g = IntArray(wh)
+    if (scratch.b.size < wh) scratch.b = IntArray(wh)
+    if (scratch.vmin.size < maxDim) scratch.vmin = IntArray(maxDim)
+    val dvSize = 256 * divsum
+    if (scratch.dvRadius != radius || scratch.dv.size < dvSize) {
+        scratch.dv = IntArray(dvSize) { it / divsum }
+        scratch.dvRadius = radius
+    }
+    if (scratch.stack.size < div) scratch.stack = Array(div) { IntArray(3) }
+    val pix = scratch.pix
+    val r = scratch.r
+    val g = scratch.g
+    val b = scratch.b
+    val vmin = scratch.vmin
+    val dv = scratch.dv
+    val stack = scratch.stack
     bitmap.getPixels(pix, 0, w, 0, 0, w, h)
 
     val wm = w - 1
     val hm = h - 1
-    val wh = w * h
-    val div = radius + radius + 1
-
-    val r = IntArray(wh)
-    val g = IntArray(wh)
-    val b = IntArray(wh)
-    val vmin = IntArray(max(w, h))
-
-    var divsum = (div + 1) shr 1
-    divsum *= divsum
-    val dv = IntArray(256 * divsum) { it / divsum }
-
-    val stack = Array(div) { IntArray(3) }
     val r1 = radius + 1
 
     var yw = 0

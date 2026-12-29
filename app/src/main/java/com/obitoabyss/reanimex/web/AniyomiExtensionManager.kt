@@ -24,6 +24,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -168,27 +169,38 @@ class AniyomiExtensionManager(
     private val animeCacheBySlug = ConcurrentHashMap<String, TimedExtCacheEntry<SAnime>>()
     private val episodeCacheBySlug = ConcurrentHashMap<String, TimedExtCacheEntry<List<Pair<SAnime?, SEpisode>>>>()
 
+    @Volatile private var injektInitialized = false
+    private val injektInitLock = Any()
+    private val loadSourcesLock = Any()
+    private data class VerifiedExtCacheEntry(val lastModified: Long, val length: Long, val ext: InstalledAniyomiExtension)
+    private val verifiedExtCache = ConcurrentHashMap<String, VerifiedExtCacheEntry>()
+
     init {
         ensureInjektInitialized()
     }
 
     private fun ensureInjektInitialized() {
-        runCatching {
-            val app = appContext as? Application
-            if (app != null) {
-                Injekt.addSingleton<Application>(app)
-                Injekt.addSingleton<Context>(app)
-            } else {
-                Injekt.addSingleton<Context>(appContext)
+        if (injektInitialized) return
+        synchronized(injektInitLock) {
+            if (injektInitialized) return
+            runCatching {
+                val app = appContext as? Application
+                if (app != null) {
+                    Injekt.addSingleton<Application>(app)
+                    Injekt.addSingleton<Context>(app)
+                } else {
+                    Injekt.addSingleton<Context>(appContext)
+                }
+                Injekt.addSingleton(NetworkHelper(appContext))
+                Injekt.addSingleton(Json {
+                    ignoreUnknownKeys = true
+                    isLenient = true
+                    explicitNulls = false
+                })
+                injektInitialized = true
+            }.onFailure { err ->
+                logger.log("EXT", "Injekt init failed: ${err::class.java.simpleName}: ${err.message}", isError = true)
             }
-            Injekt.addSingleton(NetworkHelper(appContext))
-            Injekt.addSingleton(Json {
-                ignoreUnknownKeys = true
-                isLenient = true
-                explicitNulls = false
-            })
-        }.onFailure { err ->
-            logger.log("EXT", "Injekt init failed: ${err::class.java.simpleName}: ${err.message}", isError = true)
         }
     }
 
@@ -254,19 +266,30 @@ class AniyomiExtensionManager(
             .orEmpty()
         val bestByPkg = LinkedHashMap<String, InstalledAniyomiExtension>()
         for (apkFile in apkFiles) {
-            val pkgInfo = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            val pathKey = apkFile.absolutePath
+            val lm = apkFile.lastModified()
+            val len = apkFile.length()
+            val cached = verifiedExtCache[pathKey]
+            val ext = if (cached != null && cached.lastModified == lm && cached.length == len) {
+                cached.ext
+            } else {
+                val pkgInfo = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                    }
+                }.getOrNull() ?: continue
+                val parsed = parsePackageInfoToExtension(pm, pkgInfo, apkFile.absolutePath, isSandboxed = true) ?: continue
+                val integrity = ExtensionIntegrity.verifyApk(appContext, apkFile, parsed.pkgName, parsed.versionCode)
+                if (integrity.isFailure) {
+                    verifiedExtCache.remove(pathKey)
+                    logger.log("EXT", "Rejected untrusted sandboxed extension ${parsed.pkgName} v${parsed.versionCode}: ${integrity.exceptionOrNull()?.message}", isError = true)
+                    continue
                 }
-            }.getOrNull() ?: continue
-            val ext = parsePackageInfoToExtension(pm, pkgInfo, apkFile.absolutePath, isSandboxed = true) ?: continue
-            val integrity = ExtensionIntegrity.verifyApk(appContext, apkFile, ext.pkgName, ext.versionCode)
-            if (integrity.isFailure) {
-                logger.log("EXT", "Rejected untrusted sandboxed extension ${ext.pkgName} v${ext.versionCode}: ${integrity.exceptionOrNull()?.message}", isError = true)
-                continue
+                verifiedExtCache[pathKey] = VerifiedExtCacheEntry(lm, len, parsed)
+                parsed
             }
             val existing = bestByPkg[ext.pkgName]
             if (existing == null || ext.versionCode > existing.versionCode) {
@@ -317,9 +340,9 @@ class AniyomiExtensionManager(
         return deletedAny
     }
 
-    fun loadSources(ext: InstalledAniyomiExtension): List<AnimeSource> {
+    fun loadSources(ext: InstalledAniyomiExtension): List<AnimeSource> = synchronized(loadSourcesLock) {
         val cacheKey = "${ext.pkgName}:${ext.versionCode}"
-        loadedSourcesByKey[cacheKey]?.let { return it }
+        loadedSourcesByKey[cacheKey]?.let { return@synchronized it }
         ensureInjektInitialized()
         val sources = ArrayList<AnimeSource>()
         runCatching {
@@ -353,21 +376,25 @@ class AniyomiExtensionManager(
         }.onFailure { err ->
             logger.log("EXT", "Failed to load extension ${ext.pkgName}: ${err::class.java.simpleName}: ${err.message}", isError = true)
         }
-        return sources
+        return@synchronized sources
     }
 
     fun clearCaches() {
         stopAllHttpServers()
         loadedSourcesByKey.clear()
+        verifiedExtCache.clear()
         animeCacheBySlug.clear()
         episodeCacheBySlug.clear()
     }
 
     fun shutdown() {
         stopAllHttpServers()
+        probeScope.cancel()
+        loadedSourcesByKey.clear()
+        verifiedExtCache.clear()
     }
 
-    private fun stopAllHttpServers() {
+    private fun stopAllHttpServers() = synchronized(httpServerLock) {
         runningHttpServers.values.forEach { srv ->
             runCatching { MediaUrlValidator.unregisterExtensionLoopbackPort(srv.listeningPort) }
             runCatching { srv.stop() }

@@ -291,7 +291,10 @@ private fun prepareMpvFontsConfig(context: Context): File {
   </match>
 </fontconfig>
 """
-    runCatching { conf.writeText(xml, Charsets.UTF_8) }
+    val shouldWriteConf = !conf.exists() || !versionMarker.exists() || runCatching { conf.readText(Charsets.UTF_8) != xml }.getOrDefault(true)
+    if (shouldWriteConf) {
+        runCatching { conf.writeText(xml, Charsets.UTF_8) }
+    }
     runCatching { Os.setenv("FONTCONFIG_FILE", conf.absolutePath, true) }
     runCatching { if (!versionMarker.exists()) versionMarker.writeText("ok") }
     return dir
@@ -713,20 +716,25 @@ fun ReAnimeMpvPlayerBox(
             }
             override fun eventProperty(property: String, value: Double) {
                 if (!alive) return
-                mpvMainHandler.post {
-                    if (!alive) return@post
-                    when (property) {
-                        "time-pos" -> {
-                            if (value >= 0.0) {
-                                livePosSecRef.set(value)
-                                if (latestShowHud) currentPosSec = value
-                            }
-                            if (latestAutoDeleteWatched && !autoDeleteTriggered && durationSec > 60.0 && (value / durationSec) >= 0.90) {
-                                autoDeleteTriggered = true
-                                latestOnAutoDeleteWatched?.invoke(latestEpisodeKey)
+                when (property) {
+                    "time-pos" -> {
+                        if (value >= 0.0) livePosSecRef.set(value)
+                        val needAutoDel = latestAutoDeleteWatched && !autoDeleteTriggered && durationSec > 60.0 && value >= 0.0 && (value / durationSec) >= 0.90
+                        if (latestShowHud || needAutoDel) {
+                            mpvMainHandler.post {
+                                if (!alive) return@post
+                                if (value >= 0.0 && latestShowHud) currentPosSec = value
+                                if (needAutoDel && !autoDeleteTriggered) {
+                                    autoDeleteTriggered = true
+                                    latestOnAutoDeleteWatched?.invoke(latestEpisodeKey)
+                                }
                             }
                         }
-                        "duration" -> if (value > 0.0) durationSec = value
+                    }
+                    "duration" -> if (value > 0.0) {
+                        mpvMainHandler.post {
+                            if (alive) durationSec = value
+                        }
                     }
                 }
             }
@@ -1091,6 +1099,8 @@ fun ReAnimeMpvPlayerBox(
                     val doubleTapMs = 230L
                     val slideStepPx = 28.dp.toPx()
                     val moveSlopPx = 16.dp.toPx()
+                    val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val maxVol = (audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
 
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = true)
@@ -1134,8 +1144,6 @@ fun ReAnimeMpvPlayerBox(
                         var swipeMode: String? = null
                         var swipeAnchorY = startY
                         var swipeBaseNorm = 0.5f
-                        val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                        val maxVol = (audioMgr?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
                         var holdJob: Job? = if (!locked && holdOn && playing && !inBottomRevealZone) {
                             uiScope.launch {
                                 delay(holdDelayMs)
@@ -1321,14 +1329,17 @@ fun ReAnimeMpvPlayerBox(
                 isVol -> Icons.Outlined.VolumeUp
                 else -> Icons.Outlined.Brightness6
             }
+            val swipeHazeStyle = remember {
+                HazeStyle(
+                    backgroundColor = Color(0x88080A0E),
+                    tint = HazeTint(Color(0x66080A0E)),
+                    blurRadius = 18.dp
+                )
+            }
             val swipeBgMod = if (blurUiActive) {
                 Modifier.hazeEffect(
                     state = videoHazeState,
-                    style = HazeStyle(
-                        backgroundColor = Color(0x88080A0E),
-                        tint = HazeTint(Color(0x66080A0E)),
-                        blurRadius = 18.dp
-                    )
+                    style = swipeHazeStyle
                 )
             } else {
                 Modifier.background(Color(0xCC000000))
@@ -1644,12 +1655,29 @@ fun ReAnimeMpvPlayerBox(
                                 }
                             }
                             .pointerInput(durationSec) {
-                                detectHorizontalDragGestures { change, _ ->
+                                var lastDragSeekMs = 0L
+                                var pendingDragTarget = -1.0
+                                detectHorizontalDragGestures(
+                                    onDragEnd = {
+                                        if (pendingDragTarget >= 0.0) {
+                                            val finalT = pendingDragTarget
+                                            pendingDragTarget = -1.0
+                                            runMpvAsync { MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.2f", finalT), "absolute")) }
+                                        }
+                                    },
+                                    onDragCancel = { pendingDragTarget = -1.0 }
+                                ) { change, _ ->
                                     if (durationSec > 0.0) {
                                         val frac = (change.position.x / trackWidthPx).coerceIn(0f, 1f)
                                         val target = frac * durationSec
+                                        livePosSecRef.set(target)
                                         currentPosSec = target
-                                        runMpvAsync { MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.2f", target), "absolute")) }
+                                        pendingDragTarget = target
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastDragSeekMs >= 120L) {
+                                            lastDragSeekMs = nowMs
+                                            runMpvAsync { MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.2f", target), "absolute")) }
+                                        }
                                     }
                                 }
                             },
