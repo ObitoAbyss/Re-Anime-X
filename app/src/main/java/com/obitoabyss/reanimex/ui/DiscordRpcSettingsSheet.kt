@@ -34,7 +34,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.Image
@@ -51,8 +50,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -67,9 +64,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,10 +73,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.obitoabyss.reanimex.data.DiscordRpcConfig
 import com.obitoabyss.reanimex.ui.theme.DangerRed
 import com.obitoabyss.reanimex.ui.theme.LimeAccent
-import com.obitoabyss.reanimex.ui.theme.ObsidianBg
 import com.obitoabyss.reanimex.ui.theme.ObsidianBorder
-import com.obitoabyss.reanimex.ui.theme.ObsidianCard
-import com.obitoabyss.reanimex.ui.theme.ObsidianInputBorder
 import com.obitoabyss.reanimex.ui.theme.ObsidianSurface
 import com.obitoabyss.reanimex.ui.theme.TextMuted
 import com.obitoabyss.reanimex.ui.theme.TextPrimary
@@ -96,10 +88,6 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.WindowManager
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 
 private val DiscordCardBg = Color(0xFF111214)
 private val DiscordInnerBg = Color(0xFF1E1F22)

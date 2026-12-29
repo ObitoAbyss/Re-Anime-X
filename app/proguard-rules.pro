@@ -11,24 +11,25 @@
 
 # Keep AndroidX WebKit boundary interfaces used via reflection
 -keep class org.chromium.support_lib_boundary.** { *; }
--keep class androidx.webkit.** { *; }
 
 # Keep libmpv JNI wrapper & native callbacks intact under R8
 -keep class dev.jdtech.mpv.** { *; }
 -dontwarn dev.jdtech.mpv.**
 
 # Keep Aniyomi extensions-lib v12-v17 host ABI & runtime libraries intact under R8
+# Note: exclude *.internal.** from third-party libraries except kotlin.** (Intrinsics/Lambda)
+# and kotlinx.serialization.** (generated @Serializable descriptors/serializers).
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
 -keep class fi.iki.elonen.** { *; }
--keep class okhttp3.** { *; }
--keep class org.jsoup.** { *; }
--keep class rx.** { *; }
+-keep class !okhttp3.internal.**,okhttp3.** { *; }
+-keep class !org.jsoup.internal.**,org.jsoup.** { *; }
+-keep class !rx.internal.**,rx.** { *; }
 -keep class kotlinx.serialization.** { *; }
 -keep class androidx.preference.** { *; }
 -keep class kotlin.** { *; }
--keep class kotlinx.coroutines.** { *; }
--keep class okio.** { *; }
+-keep class !kotlinx.coroutines.internal.**,kotlinx.coroutines.** { *; }
+-keep class !okio.internal.**,okio.** { *; }
 
 -dontwarn eu.kanade.tachiyomi.**
 -dontwarn uy.kohesive.injekt.**

@@ -285,7 +285,6 @@ class HlsPrefetchEngine(
     @Volatile private var lastSubtitleUrl: String = ""
     @Volatile private var lastSubtitleReferer: String? = null
     @Volatile var onEpisodeProgressChanged: ((String, Float) -> Unit)? = null
-    @Volatile var onPlaylistQueued: ((String, Long) -> Unit)? = null
     @Volatile private var maxCacheBytes: Long = 500L * 1024L * 1024L
     @Volatile private var retentionDays: Int = 7
 
@@ -295,9 +294,6 @@ class HlsPrefetchEngine(
         }
         offlineEngine.onEpisodeProgressChanged = { epKey, ratio ->
             onEpisodeProgressChanged?.invoke(epKey, ratio)
-        }
-        offlineEngine.onTrackQueued = { epKey, originatingGen ->
-            onPlaylistQueued?.invoke(epKey, originatingGen)
         }
         offlineEngine.onTrackQueuedTyped = { epKey, originatingGen, isAudioTrack ->
             onCaptureBarrierEvent?.invoke(
@@ -314,7 +310,6 @@ class HlsPrefetchEngine(
         scope.launch {
             clearSessionBufferInternal()
             runCatching { if (legacyFastStreamDir.exists()) legacyFastStreamDir.deleteRecursively() }
-            loadIndex()
             sweepExpiredAndTrim()
         }
     }
@@ -2154,43 +2149,6 @@ class HlsPrefetchEngine(
         logger.log("HLS", "Captured full manifest for audio '${manifest.name}' (${manifest.segmentUrls.size} segs) on $cleanKey")
     }
 
-    private fun loadExtraAudioManifests(episodeKey: String): List<CapturedAudioTrackManifest> {
-        val cleanKey = episodeKey.trim()
-        if (cleanKey.isBlank()) return emptyList()
-        extraAudioManifestsByEpisode[cleanKey]?.let { mem ->
-            synchronized(mem) {
-                if (mem.isNotEmpty()) return mem.toList()
-            }
-        }
-        return runCatching {
-            val f = File(offlineEngine.episodeDirFor(cleanKey), "extra_audio_manifests_v1.json")
-            if (!f.exists() || f.length() < 2L) return@runCatching emptyList()
-            val arr = JSONArray(f.readText(Charsets.UTF_8))
-            val out = mutableListOf<CapturedAudioTrackManifest>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val uArr = o.optJSONArray("urls") ?: continue
-                val segs = List(uArr.length()) { j -> uArr.optString(j, "").trim() }.filter { it.startsWith("http") }
-                if (segs.isEmpty()) continue
-                out.add(
-                    CapturedAudioTrackManifest(
-                        name = o.optString("name", "Audio ${i + 1}"),
-                        language = o.optString("language", "und"),
-                        trackUrl = o.optString("trackUrl", ""),
-                        isDefault = o.optBoolean("isDefault", i == 0),
-                        segmentUrls = segs,
-                        keyUrl = o.optString("keyUrl", "").ifBlank { null },
-                        keyIvHex = o.optString("keyIvHex", "").ifBlank { null },
-                        keyB64 = o.optString("keyB64", "").ifBlank { null },
-                        mediaSequence = o.optLong("mediaSequence", 0L),
-                        referer = o.optString("referer", "").ifBlank { null }
-                    )
-                )
-            }
-            out
-        }.getOrDefault(emptyList())
-    }
-
     private data class StreamingAudioSegSpec(
         val url: String,
         val seqNum: Long,
@@ -2420,36 +2378,6 @@ class HlsPrefetchEngine(
         } finally {
             runCatching { tmpDir.deleteRecursively() }
         }
-    }
-
-    private fun downloadCapturedAudioManifestToTs(
-        manifest: CapturedAudioTrackManifest,
-        destFile: File,
-        epDir: File,
-        episodeKey: String = "",
-        originatingGen: Long = 0L
-    ): Boolean {
-        return runCatching {
-            val preloadedKey: ByteArray? = manifest.keyB64?.let { b64 ->
-                runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT).takeIf { it.size == 16 } }.getOrNull()
-            }
-            val method = if (!manifest.keyUrl.isNullOrBlank() || preloadedKey != null) "AES-128" else "NONE"
-            val specs = manifest.segmentUrls.mapIndexed { idx, segUrl ->
-                StreamingAudioSegSpec(segUrl, manifest.mediaSequence + idx, method, manifest.keyUrl, manifest.keyIvHex)
-            }
-            downloadAudioSegmentsToTsStreaming(
-                trackLabel = manifest.name,
-                renditionId = AudioCaptureUtils.computeStableRenditionId("", manifest.language, manifest.trackUrl),
-                referer = manifest.referer,
-                segs = specs,
-                destFile = destFile,
-                epDir = epDir,
-                episodeKey = episodeKey,
-                originatingGen = originatingGen,
-                preloadedKey = preloadedKey,
-                preloadedKeyUri = manifest.keyUrl
-            )
-        }.getOrDefault(false)
     }
 
     private fun downloadSecondaryAudioRenditionToTs(
@@ -3694,7 +3622,6 @@ class HlsPrefetchEngine(
         if (episodeKey.isNotBlank() && urls.isNotEmpty()) {
             val plUrls = if (!fullPlaylistUrls.isNullOrEmpty()) fullPlaylistUrls else urls
             saveOfflinePlaylist(episodeKey, plUrls, durations, isAudioTrack, keyUrl, keyIvHex, headers)
-            onPlaylistQueued?.invoke(episodeKey, originatingGeneration)
             onCaptureBarrierEvent?.invoke(
                 episodeKey,
                 if (isAudioTrack) "PRIMARY_AUDIO_QUEUED" else "VIDEO_QUEUED",
@@ -4119,66 +4046,6 @@ class HlsPrefetchEngine(
         logger.log("HLS", if (includePinned) "Cleared all HLS cache (including pinned)" else "Cleared unpinned HLS cache")
     }
 
-    private fun loadIndex() {
-        if (!indexFile.exists()) return
-        runCatching {
-            val root = JSONObject(indexFile.readText(Charsets.UTF_8))
-            val pins = root.optJSONArray("pinnedEpisodes")
-            if (pins != null) {
-                for (i in 0 until pins.length()) {
-                    val ep = pins.optString(i)
-                    if (ep.isNotBlank()) pinnedEpisodes.add(ep)
-                }
-            }
-            val items = root.optJSONArray("segments")
-            if (items != null) {
-                for (i in 0 until items.length()) {
-                    val o = items.optJSONObject(i) ?: continue
-                    val key = o.optString("key")
-                    if (key.isBlank() || !File(cacheDir, key).exists()) continue
-                    val ep = o.optString("episodeKey")
-                    val seg = o.optString("segName")
-                    val meta = CachedSegmentMeta(
-                        key = key,
-                        episodeKey = ep,
-                        segName = seg,
-                        sizeBytes = o.optLong("sizeBytes", 0L),
-                        savedAt = o.optLong("savedAt", System.currentTimeMillis()),
-                        pinned = o.optBoolean("pinned", false)
-                    )
-                    metaByKey[key] = meta
-                    if (ep.isNotBlank() && seg.isNotBlank()) {
-                        keyByEpisodeSeg["$ep|$seg"] = key
-                    }
-                }
-            }
-            val eps = root.optJSONArray("episodes")
-            if (eps != null) {
-                for (i in 0 until eps.length()) {
-                    val o = eps.optJSONObject(i) ?: continue
-                    val ek = o.optString("episodeKey")
-                    if (ek.isBlank()) continue
-                    episodeMetaByKey[ek] = EpisodeDownloadMeta(
-                        episodeKey = ek,
-                        slug = o.optString("slug", ek.substringBefore(":")),
-                        title = cleanAnimeTitle(o.optString("title", ""), o.optString("slug", "")),
-                        ep = o.optString("ep", "1"),
-                        lang = o.optString("lang", "sub"),
-                        server = o.optString("server", "HD-1"),
-                        watchUrl = o.optString("watchUrl", ""),
-                        posterUrl = o.optString("posterUrl", ""),
-                        totalSegments = o.optInt("totalSegments", 0),
-                        downloadedSegments = o.optInt("downloadedSegments", 0),
-                        totalBytes = o.optLong("totalBytes", 0L),
-                        pinned = o.optBoolean("pinned", true),
-                        isDownloading = false,
-                        savedAt = o.optLong("savedAt", System.currentTimeMillis())
-                    )
-                }
-            }
-        }
-    }
-
     private fun saveIndexLocked() {
         runCatching {
             val root = JSONObject()
@@ -4421,7 +4288,6 @@ class HlsPrefetchEngine(
             ExtensionStreamType.DIRECT_FILE -> {
                 cancelAllEngine1Prefetches()
                 offlineEngine.enqueueDirectFileDownload(cleanKey, url, directHeaders, expectedGeneration = effectiveGen)
-                onPlaylistQueued?.invoke(cleanKey, effectiveGen)
                 return@runCatching
             }
             ExtensionStreamType.UNKNOWN -> {
@@ -4599,7 +4465,6 @@ class HlsPrefetchEngine(
         if (audioManifest != null) {
             offlineEngine.enqueueNormalizedTrack(audioManifest, headersWithCookies(audioUrl!!), effectiveGen)
         }
-        onPlaylistQueued?.invoke(cleanKey, effectiveGen)
         logger.log("EXT", "Enqueued Aniyomi HLS stream for $cleanKey (${videoManifest.segments.size} segments)")
     }.onFailure { if (it is CancellationException) throw it }
 

@@ -78,16 +78,12 @@ import com.obitoabyss.reanimex.ui.theme.LimeAccent
 import com.obitoabyss.reanimex.ui.theme.ObsidianBorder
 import com.obitoabyss.reanimex.ui.theme.ObsidianCard
 import com.obitoabyss.reanimex.ui.theme.ObsidianInputBorder
-import com.obitoabyss.reanimex.ui.theme.ObsidianSurface
 import com.obitoabyss.reanimex.ui.theme.TextMuted
 import com.obitoabyss.reanimex.ui.theme.TextPrimary
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.WindowManager
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.VisualTransformation
 

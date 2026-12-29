@@ -22,7 +22,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
-import java.net.URLEncoder
 import com.obitoabyss.reanimex.web.AniyomiExtensionManager
 import com.obitoabyss.reanimex.web.ExtensionResolvedEpisode
 import kotlinx.coroutines.CompletableDeferred
@@ -35,69 +34,40 @@ import com.obitoabyss.reanimex.web.DiscordRpcManager
 import com.obitoabyss.reanimex.web.RemoteAniyomiExtension
 import com.obitoabyss.reanimex.web.RpcPlaybackState
 import com.obitoabyss.reanimex.web.RpcSource
-import com.obitoabyss.reanimex.ui.AsyncRemoteImage
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.IosShare
-import com.obitoabyss.reanimex.ui.ReAnimePillBar
 import com.obitoabyss.reanimex.ui.LocalBlurUiEnabled
 import com.obitoabyss.reanimex.ui.blockUnderlyingTouchAndScroll
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import com.obitoabyss.reanimex.ui.LocalSheetBackdropBitmap
-import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
-import com.obitoabyss.reanimex.ui.captureViewRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.captureWindowBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReConfirmDialog
 import com.obitoabyss.reanimex.ui.ReGlassDialog
 import com.obitoabyss.reanimex.ui.QualityUnavailableSheet
-import com.obitoabyss.reanimex.ui.captureRegionBlurredBackdrop
 import com.obitoabyss.reanimex.ui.ReDivider
 import com.obitoabyss.reanimex.ui.ActiveMpvPipBridge
 import com.obitoabyss.reanimex.ui.ReAnimeMpvPlayerBox
 import com.obitoabyss.reanimex.ui.OfflinePlayerScreen
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.outlined.WifiOff
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.shape.CutCornerShape
-import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.ui.graphics.Path as ComposePath
-import androidx.compose.ui.graphics.asImageBitmap
-import com.obitoabyss.reanimex.data.OfflineChromeBitmaps
-import com.obitoabyss.reanimex.data.OfflineChromeCache
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.People
-import androidx.compose.material.icons.outlined.LibraryBooks
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.animation.AnimatedVisibility
 import android.net.NetworkCapabilities
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkRequest
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import android.os.Build
 import android.widget.Toast
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Handler
@@ -118,22 +88,16 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
@@ -145,16 +109,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -173,11 +131,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -214,20 +170,13 @@ import com.obitoabyss.reanimex.data.AppReleaseInfo
 import com.obitoabyss.reanimex.data.AppUpdater
 import com.obitoabyss.reanimex.data.DebugLogger
 import com.obitoabyss.reanimex.data.SitePrefs
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.SaveAlt
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
 import com.obitoabyss.reanimex.service.DownloadForegroundService
-import com.obitoabyss.reanimex.web.DownloadProgressState
 import com.obitoabyss.reanimex.web.DownloadQueueManager
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.isActive
@@ -348,7 +297,6 @@ class MainActivity : FragmentActivity() {
     private var bgDownloadController: ReAnimeWebController? = null
     private var bgDownloadTimeoutRunnable: Runnable? = null
     private var bgDownloadOverallCeilingRunnable: Runnable? = null
-    private var bgDownloadFinishRunnable: Runnable? = null
     private var activeCaptureBarrier: CaptureBarrierSession? = null
     @Volatile private var bgDownloadGeneration: Long = 0L
     private val bgDownloadQueue = ArrayDeque<BatchDownloadItem>()
@@ -357,9 +305,6 @@ class MainActivity : FragmentActivity() {
     private var onDismissDownloadsTabCallback: (() -> Unit)? = null
     private var onOpenOfflinePlayerByKeyCallback: ((String) -> Unit)? = null
     private var onDownloadQualitySyncedCallback: ((String) -> Unit)? = null
-    private val chromeHeaderBottomDpState = mutableFloatStateOf(65f)
-    private val chromeBottomNavHeightDpState = mutableFloatStateOf(68f)
-    private val offlineChromeBitmapsState = mutableStateOf(OfflineChromeBitmaps())
     private var onOpenSettingsCallback: (() -> Unit)? = null
     private var onSaveFabPosCallback: ((Boolean, Float) -> Unit)? = null
     private var onToggleRecCallback: (() -> Unit)? = null
@@ -685,11 +630,8 @@ class MainActivity : FragmentActivity() {
         bgDownloadTimeoutRunnable = null
         bgDownloadOverallCeilingRunnable?.let { mainHandler.removeCallbacks(it) }
         bgDownloadOverallCeilingRunnable = null
-        bgDownloadFinishRunnable?.let { mainHandler.removeCallbacks(it) }
-        bgDownloadFinishRunnable = null
         activeCaptureBarrier = null
         bgDownloadGeneration = 0L
-        hlsPrefetchEngine.onPlaylistQueued = null
         hlsPrefetchEngine.onCaptureBarrierEvent = null
         val oldCtrl = bgDownloadController
         bgDownloadController = null
@@ -1650,27 +1592,6 @@ class MainActivity : FragmentActivity() {
             onDismissNativeDownloadsTab = {
                 onDismissDownloadsTabCallback?.invoke()
             },
-            onChromeMetricsChanged = { hBottom, bHeight ->
-                chromeHeaderBottomDpState.floatValue = hBottom
-                chromeBottomNavHeightDpState.floatValue = bHeight
-            },
-            onOfflineChromeAssetsDetected = { avUrl, frUrl, lgUrl ->
-                lifecycleScope.launch {
-                    if (avUrl.isBlank()) {
-                        OfflineChromeCache.clearAvatar(applicationContext)
-                    }
-                    val changed = OfflineChromeCache.syncFromUrls(
-                        context = applicationContext,
-                        avatarUrl = avUrl,
-                        frameUrl = frUrl,
-                        logoUrl = lgUrl,
-                        referer = activeUrlState.value.takeIf { it.startsWith("https://") }
-                    )
-                    if (changed || avUrl.isBlank() || offlineChromeBitmapsState.value.avatar == null) {
-                        offlineChromeBitmapsState.value = OfflineChromeCache.loadCachedBitmaps(applicationContext)
-                    }
-                }
-            },
             onDownloadQualityChanged = { q ->
                 val updated = sitePrefs.updateDownloadOptions(quality = q)
                 activeSettings = updated
@@ -1875,9 +1796,6 @@ class MainActivity : FragmentActivity() {
         aniyomiExtensionManager = AniyomiExtensionManager(applicationContext, debugLogger)
         hlsPrefetchEngine.preferredQuality = initialSettings.downloadQuality
         installedExtensionsState.value = aniyomiExtensionManager.scanInstalledExtensions()
-        lifecycleScope.launch {
-            offlineChromeBitmapsState.value = OfflineChromeCache.loadCachedBitmaps(applicationContext)
-        }
         val bootSettings = initialSettings
         discordRpcManager = DiscordRpcManager(debugLogger, isNetworkValidated = { isNetworkValidated() })
         discordRpcManager.updateConfig(bootSettings.discordRpc)
@@ -2521,99 +2439,6 @@ class MainActivity : FragmentActivity() {
                         .align(Alignment.TopCenter)
                 )
             }
-
-
-
-            if (false && !isInPipMode && settings.devToolsEnabled && settings.floatingSnapshotEnabled && containerWidthPx > 0f && containerHeightPx > 0f) {
-                val snapW = if (isRecordingDevTools) 76.dp else 62.dp
-                val snapH = 32.dp
-                val snapWPx = with(density) { snapW.toPx() }
-                val snapHPx = with(density) { snapH.toPx() }
-                val sMinY = with(density) { 48.dp.toPx() }
-                val sMaxY = (containerHeightPx - snapHPx - with(density) { 96.dp.toPx() }).coerceAtLeast(sMinY)
-                val sMaxX = (containerWidthPx - snapWPx - with(density) { 8.dp.toPx() }).coerceAtLeast(0f)
-                val snapX = remember { Animatable((containerWidthPx * settings.recFabXRatio).coerceIn(0f, sMaxX)) }
-                val snapY = remember { Animatable((containerHeightPx * settings.recFabYRatio).coerceIn(sMinY, sMaxY)) }
-
-                Surface(
-                    color = Color(0x9E0A0A0A),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isRecordingDevTools) DangerRed.copy(alpha = 0.85f)
-                        else Color(0x2EFFFFFF)
-                    ),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .size(width = snapW, height = snapH)
-                        .graphicsLayer {
-                            translationX = snapX.value.coerceIn(0f, sMaxX)
-                            translationY = snapY.value.coerceIn(sMinY, sMaxY)
-                        }
-                        .pointerInput(isRecordingDevTools) {
-                            detectTapGestures(
-                                onTap = {
-                                    if (!isRecordingDevTools) {
-                                        synchronized(crossWebViewTimeline) { crossWebViewTimeline.clear() }
-                                        globalRecordingActive = true
-                                        isRecordingDevTools = true
-                                        activeController?.setRecordingActive(true)
-                                        activeController?.startDevToolsRecording()
-                                    } else {
-                                        globalRecordingActive = false
-                                        isRecordingDevTools = false
-                                        activeController?.setRecordingActive(false)
-                                        activeController?.stopDevToolsRecording {
-                                            showDevToolsDialog = true
-                                        }
-                                    }
-                                },
-                                onLongPress = {
-                                    if (!isRecordingDevTools) {
-                                        showDevToolsDialog = true
-                                    }
-                                }
-                            )
-                        }
-                        .pointerInput(sMaxX, sMinY, sMaxY) {
-                            detectDragGestures(
-                                onDragEnd = {
-                                    val xr = (snapX.value / containerWidthPx).coerceIn(0f, 0.92f)
-                                    val yr = (snapY.value / containerHeightPx).coerceIn(0.06f, 0.88f)
-                                    settings = sitePrefs.saveRecFabPosition(xr, yr)
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    scope.launch {
-                                        snapX.snapTo((snapX.value + dragAmount.x).coerceIn(0f, sMaxX))
-                                        snapY.snapTo((snapY.value + dragAmount.y).coerceIn(sMinY, sMaxY))
-                                    }
-                                }
-                            )
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0x28FFFFFF), Color(0x06FFFFFF))
-                                    )
-                                )
-                        )
-                        val mm = recSeconds / 60
-                        val ss = recSeconds % 60
-                        Text(
-                            text = if (isRecordingDevTools) String.format("● %d:%02d", mm, ss) else "REC",
-                            color = if (isRecordingDevTools) DangerRed else LimeAccent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.4.sp
-                        )
-                    }
-                }
-            }
         }
 
         if (showCurrentChangelog) {
@@ -2993,31 +2818,11 @@ class MainActivity : FragmentActivity() {
             ) {
                 val density = LocalDensity.current
         if (containerWidthPx > 0f && containerHeightPx > 0f) {
-            val tabWidthDp = 26.dp
             val tabHeightDp = 54.dp
-            val tabWidthPx = with(density) { tabWidthDp.toPx() }
             val tabHeightPx = with(density) { tabHeightDp.toPx() }
             val minY = with(density) { 48.dp.toPx() }
             val maxY = (containerHeightPx - tabHeightPx - with(density) { 110.dp.toPx() }).coerceAtLeast(minY)
-            val rightEdgeX = (containerWidthPx - tabWidthPx).coerceAtLeast(0f)
-
-            var isDockedRight by remember { mutableStateOf(settings.fabDockedRight) }
-            var isDragging by remember { mutableStateOf(false) }
-
-            val animX = remember {
-                Animatable(if (settings.fabDockedRight) rightEdgeX else 0f)
-            }
             val fixedYRatio = settings.fabVerticalRatio
-            val animY = remember {
-                Animatable((containerHeightPx * fixedYRatio).coerceIn(minY, maxY))
-            }
-
-            LaunchedEffect(containerWidthPx, containerHeightPx, settings.fabDockedRight, fixedYRatio) {
-                if (!isDragging) {
-                    isDockedRight = settings.fabDockedRight
-                    animY.snapTo((containerHeightPx * fixedYRatio).coerceIn(minY, maxY))
-                }
-            }
 
             val openSettingsAction: () -> Unit = {
                 statusMessage = null
@@ -3570,18 +3375,6 @@ class MainActivity : FragmentActivity() {
                             statusMessage = "Saved & reloading page..."
                         }
                     },
-                    onUpdateHlsSettings = { mode, secs, unit, limitMb, retentionDays ->
-                        val updated = sitePrefs.updateHlsSettings(
-                            preloadMode = mode,
-                            manualSeconds = secs,
-                            manualUnit = unit,
-                            cacheLimitMb = limitMb,
-                            retentionDays = retentionDays
-                        )
-                        settings = updated
-                        activeController?.updateSettings(updated, reloadPage = false)
-                        statusMessage = "Updated FastStream cache & preload settings."
-                    },
                     onOpenBatterySettings = {
                         openBatteryOptimizationSettings()
                     },
@@ -3611,9 +3404,6 @@ class MainActivity : FragmentActivity() {
                             showSettings = false
                             activeOfflinePlay = session
                         }
-                    },
-                    onReorderQueue = { fromIdx, toIdx ->
-                        downloadQueueManager.reorder(fromIdx, toIdx)
                     },
                     onReorderQueueKeys = { keys ->
                         downloadQueueManager.reorderByKeys(keys)
@@ -3676,10 +3466,6 @@ class MainActivity : FragmentActivity() {
                         downloadQueueManager.resumeEpisode(epKey)
                         drainPersistentDownloadQueue()
                         statusMessage = "Resumed episode download."
-                    },
-                    onMoveQueueTop = { epKey ->
-                        downloadQueueManager.moveToTop(epKey)
-                        statusMessage = "Moved episode to top of queue."
                     },
                     onRetryEpisode = { epKey ->
                         hlsPrefetchEngine.prepareSmartRetry(epKey)
@@ -3773,12 +3559,6 @@ class MainActivity : FragmentActivity() {
                         debugLogger.fullDebugMode = enabled
                         debugLogger.log("APP", "Full Debug Mode ${if (enabled) "ENABLED" else "DISABLED"}")
                     },
-                    onUpdatePipRightAction = { action ->
-                        val updated = sitePrefs.updatePipRightAction(action)
-                        settings = updated
-                        activeSettings = updated
-                        updatePipParamsSafely()
-                    },
                     onUpdatePipButtons = { nextButtons ->
                         val updated = sitePrefs.savePipButtons(nextButtons)
                         settings = updated
@@ -3806,23 +3586,6 @@ class MainActivity : FragmentActivity() {
                         } else {
                             "Download method set to Built-in (Default)."
                         }
-                    },
-                    onSaveExtensionRepoUrl = { repoUrl ->
-                        val updated = sitePrefs.updateExtensionConfig(repoUrl = repoUrl)
-                        settings = updated
-                        activeSettings = updated
-                    },
-                    onSelectPreferredExtension = { pkg ->
-                        val updated = sitePrefs.updateExtensionConfig(preferredPkg = pkg)
-                        settings = updated
-                        activeSettings = updated
-                        statusMessage = "Selected preferred extension."
-                    },
-                    onRefreshInstalledExtensions = {
-                        aniyomiExtensionManager.clearCaches()
-                        val scanned = aniyomiExtensionManager.scanInstalledExtensions()
-                        installedExtensionsState.value = scanned
-                        extensionStatusText = "Found ${scanned.size} installed Aniyomi extension(s)."
                     },
                     onCheckExtensionUpdates = { repoUrl ->
                         scope.launch {
@@ -4044,20 +3807,6 @@ class MainActivity : FragmentActivity() {
                             runCatching { ProfileStore.getInstance().deleteProfile(accId) }
                         }
                         statusMessage = "Deleted account profile."
-                    },
-                    onUpdateChannel = { channel ->
-                        val updated = sitePrefs.updateUpdateChannel(channel)
-                        settings = updated
-                        activeSettings = updated
-                        statusMessage = if (updated.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA) {
-                            "Update channel set to Beta. Tap Check to look for beta builds."
-                        } else {
-                            "Update channel set to Stable."
-                        }
-                    },
-                    onSaveGithubToken = { token ->
-                        settings = sitePrefs.saveGithubToken(token)
-                        statusMessage = if (settings.githubUpdateToken.isNotBlank()) "Saved GitHub update token locally." else "Cleared GitHub update token."
                     },
                     onCheckUpdates = {
                         if (!isCheckingUpdate) {

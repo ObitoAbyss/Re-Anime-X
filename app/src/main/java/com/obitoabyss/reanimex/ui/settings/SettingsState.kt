@@ -1,7 +1,6 @@
 package com.obitoabyss.reanimex.ui.settings
 
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.ImageBitmap
 import com.obitoabyss.reanimex.data.AppSettings
 import com.obitoabyss.reanimex.data.DebugLogEntry
 import com.obitoabyss.reanimex.ui.ReAnimePillBar
@@ -32,7 +31,6 @@ data class SettingsUiState(
     val debugEntries: List<DebugLogEntry>,
     val statusMessage: String?,
     val isBusy: Boolean,
-    val backdropBitmap: ImageBitmap? = null,
     val multiProfileSupported: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val installedExtensions: List<InstalledAniyomiExtension> = emptyList(),
@@ -60,21 +58,12 @@ data class SettingsActions(
         devTools: Boolean?,
         floatingSnap: Boolean?
     ) -> Unit,
-    val onUpdateHlsSettings: (
-        preloadMode: String?,
-        manualSeconds: Int?,
-        manualUnit: String?,
-        cacheLimitMb: Int?,
-        retentionDays: Int?
-    ) -> Unit,
-    val onUpdatePipRightAction: (String) -> Unit = {},
     val onUpdatePipButtons: (List<String>) -> Unit = {},
     val onToggleAutoPip: (Boolean) -> Unit = {},
     val onOpenBatterySettings: () -> Unit,
     val onClearHlsCache: () -> Unit,
     val onWatchDownload: (String) -> Unit = {},
     val onPlayOfflineEpisode: (EpisodeDownloadMeta) -> Unit = {},
-    val onReorderQueue: (Int, Int) -> Unit = { _, _ -> },
     val onReorderQueueKeys: (List<String>) -> Unit = {},
     val onCancelDownload: (String) -> Unit = {},
     val onDeleteDownload: (String) -> Unit = {},
@@ -82,7 +71,6 @@ data class SettingsActions(
     val onPauseResumeQueue: () -> Unit = {},
     val onPauseEpisode: (String) -> Unit = {},
     val onResumeEpisode: (String) -> Unit = {},
-    val onMoveQueueTop: (String) -> Unit = {},
     val onRetryEpisode: (String) -> Unit = {},
     val onRetryAllFailed: () -> Unit = {},
     val onClearQueue: () -> Unit = {},
@@ -97,16 +85,11 @@ data class SettingsActions(
     val onAddAccount: (String) -> Unit = {},
     val onRenameAccount: (String, String) -> Unit = { _, _ -> },
     val onDeleteAccount: (String) -> Unit = {},
-    val onUpdateChannel: (String) -> Unit = {},
-    val onSaveGithubToken: (String) -> Unit = {},
     val onCheckUpdates: () -> Unit = {},
     val onUpdateDownloadMethod: (String) -> Unit = {},
-    val onSaveExtensionRepoUrl: (String) -> Unit = {},
-    val onSelectPreferredExtension: (String) -> Unit = {},
     val onCheckExtensionUpdates: (String) -> Unit = {},
     val onInstallExtension: (RemoteAniyomiExtension) -> Unit = {},
     val onUninstallExtension: (String) -> Unit = {},
-    val onRefreshInstalledExtensions: () -> Unit = {},
     val onOpenDiscordRpcSettings: () -> Unit = {},
     val onUpdateDownloadOptions: (
         quality: String?,

@@ -33,11 +33,9 @@ import androidx.webkit.WebViewFeature
 import com.obitoabyss.reanimex.data.AppSettings
 import com.obitoabyss.reanimex.data.DebugLogger
 import com.obitoabyss.reanimex.data.SitePrefs
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
-import java.io.SequenceInputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder

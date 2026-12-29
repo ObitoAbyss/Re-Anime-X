@@ -1,8 +1,6 @@
 package com.obitoabyss.reanimex.web
 
 import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -212,69 +210,5 @@ object AniyomiExtensionUpdater {
             }
             list
         }
-    }
-
-    suspend fun downloadExtensionApk(
-        context: Context,
-        remote: RemoteAniyomiExtension,
-        onProgress: (Float) -> Unit = {}
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(remote.apkUrl.startsWith("https://")) { "Extension APK URL must start with https://" }
-            val dir = File(context.cacheDir, "extensions").apply { mkdirs() }
-            val safeName = remote.apk.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val dest = File(dir, safeName)
-            val tmp = File(dir, "$safeName.part")
-            val conn = (URL(remote.apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "ReAnimeX-ExtensionUpdater")
-            }
-            try {
-                if (conn.responseCode !in 200..299) error("Download HTTP ${conn.responseCode}")
-                val maxApkBytes = 50L * 1024L * 1024L
-                val total = conn.contentLengthLong.coerceAtLeast(1L)
-                if (conn.contentLengthLong > maxApkBytes) error("Extension APK exceeds 50 MB limit")
-                var readTotal = 0L
-                val buf = ByteArray(32 * 1024)
-                conn.inputStream.use { inp ->
-                    FileOutputStream(tmp).use { out ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            readTotal += n
-                            if (readTotal > maxApkBytes) error("Extension APK exceeds 50 MB limit")
-                            out.write(buf, 0, n)
-                            onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                        }
-                    }
-                }
-            } finally {
-                conn.disconnect()
-            }
-            val integrity = ExtensionIntegrity.verifyApk(context, tmp, remote.pkg, remote.code)
-            if (integrity.isFailure) {
-                runCatching { tmp.delete() }
-                integrity.getOrThrow()
-            }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            dest
-        }
-    }
-
-    fun launchInstallPrompt(context: Context, apkFile: File) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
     }
 }
