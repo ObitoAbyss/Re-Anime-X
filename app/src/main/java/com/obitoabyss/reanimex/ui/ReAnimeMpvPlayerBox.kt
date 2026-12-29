@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,6 +97,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -425,6 +427,16 @@ fun ReAnimeMpvPlayerBox(
     val latestSelectedSubIdx by rememberUpdatedState(selectedSubIdx)
     val latestAutoDeleteWatched by rememberUpdatedState(autoDeleteWatched)
     val latestOnAutoDeleteWatched by rememberUpdatedState(onAutoDeleteWatched)
+    val showHudRef = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    val autoDeleteWatchedRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val autoDeleteTriggeredRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val durationSecRef = remember { java.util.concurrent.atomic.AtomicReference(0.0) }
+    SideEffect {
+        showHudRef.set(showHud)
+        autoDeleteWatchedRef.set(autoDeleteWatched)
+        autoDeleteTriggeredRef.set(autoDeleteTriggered)
+        durationSecRef.set(durationSec)
+    }
     val latestOnSaveResumePos by rememberUpdatedState(onSaveResumePos)
     val latestOnSyncWatchProgress by rememberUpdatedState(onSyncWatchProgress)
     val latestOnPipStateChanged by rememberUpdatedState(onPipStateChanged)
@@ -708,19 +720,22 @@ fun ReAnimeMpvPlayerBox(
                 when (property) {
                     "time-pos" -> {
                         if (value >= 0.0) livePosSecRef.set(value)
-                        val needAutoDel = latestAutoDeleteWatched && !autoDeleteTriggered && durationSec > 60.0 && value >= 0.0 && (value / durationSec) >= 0.90
-                        if (latestShowHud || needAutoDel) {
+                        val durNow = durationSecRef.get()
+                        val needAutoDel = autoDeleteWatchedRef.get() && !autoDeleteTriggeredRef.get() && durNow > 60.0 && value >= 0.0 && (value / durNow) >= 0.90
+                        if (showHudRef.get() || needAutoDel) {
                             mpvMainHandler.post {
                                 if (!alive) return@post
                                 if (value >= 0.0 && latestShowHud) currentPosSec = value
                                 if (needAutoDel && !autoDeleteTriggered) {
                                     autoDeleteTriggered = true
+                                    autoDeleteTriggeredRef.set(true)
                                     latestOnAutoDeleteWatched?.invoke(latestEpisodeKey)
                                 }
                             }
                         }
                     }
                     "duration" -> if (value > 0.0) {
+                        durationSecRef.set(value)
                         mpvMainHandler.post {
                             if (alive) durationSec = value
                         }
@@ -1309,126 +1324,13 @@ fun ReAnimeMpvPlayerBox(
         // 3b. Fullscreen Swipe HUD (Vertical side bars with notch clearance OR Horizontal top-center pill)
         val activeSwipe = swipeHudMode
         if (activeSwipe != null && isLandscape && !isInPipMode) {
-            val isVol = activeSwipe == "volume"
-            val isHorizontalHud = swipeHudStyle == com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL
-            val accentColor = if (isVol) LimeAccent else Color(0xFFFACC15)
-            val pctFraction = (swipeHudPct / 100f).coerceIn(0f, 1f)
-            val swipeIcon = when {
-                isVol && swipeHudPct == 0 -> Icons.Outlined.VolumeOff
-                isVol -> Icons.Outlined.VolumeUp
-                else -> Icons.Outlined.Brightness6
-            }
-            val swipeHazeStyle = remember {
-                HazeStyle(
-                    backgroundColor = Color(0x88080A0E),
-                    tint = HazeTint(Color(0x66080A0E)),
-                    blurRadius = 18.dp
-                )
-            }
-            val swipeBgMod = if (blurUiActive) {
-                Modifier.hazeEffect(
-                    state = videoHazeState,
-                    style = swipeHazeStyle
-                )
-            } else {
-                Modifier.background(Color(0xCC000000))
-            }
-
-            if (isHorizontalHud) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .displayCutoutPadding()
-                        .padding(top = 18.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .then(swipeBgMod)
-                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = swipeIcon,
-                            contentDescription = if (isVol) "Volume" else "Brightness",
-                            tint = accentColor,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(116.dp)
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0x2EFFFFFF)),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(pctFraction)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(accentColor)
-                            )
-                        }
-                        Text(
-                            text = "$swipeHudPct%",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            } else {
-                val barAlign = if (isVol) Alignment.CenterStart else Alignment.CenterEnd
-                val barPad = if (isVol) Modifier.padding(start = 32.dp) else Modifier.padding(end = 32.dp)
-                Box(
-                    modifier = Modifier
-                        .align(barAlign)
-                        .displayCutoutPadding()
-                        .then(barPad)
-                        .clip(RoundedCornerShape(18.dp))
-                        .then(swipeBgMod)
-                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 10.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "$swipeHudPct%",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Box(
-                            modifier = Modifier
-                                .width(7.dp)
-                                .height(112.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0x2EFFFFFF)),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(pctFraction)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(accentColor)
-                            )
-                        }
-                        Icon(
-                            imageVector = swipeIcon,
-                            contentDescription = if (isVol) "Volume" else "Brightness",
-                            tint = accentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+            MpvFullscreenSwipeHud(
+                activeSwipe = activeSwipe,
+                swipeHudStyle = swipeHudStyle,
+                swipeHudPct = swipeHudPct,
+                blurUiActive = blurUiActive,
+                videoHazeState = videoHazeState
+            )
         }
 
         // 4. Screen Lock Unlock Pill (top-left, auto-hides in 2.4s)
@@ -1958,531 +1860,744 @@ fun ReAnimeMpvPlayerBox(
         }
         // ── Clipped Right-Side Player Settings Panel (100% inside player area, list mode) ──
         if (showSettingsDialog) {
-            val panelHazeStyle = remember {
-                HazeStyle(
-                    backgroundColor = Color(0xB305070B),
-                    tint = HazeTint(Color(0xA605070B)),
-                    blurRadius = 20.dp
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.0f to Color(0x00000000),
-                            0.35f to Color(0x38000000),
-                            1.0f to Color(0x73000000)
-                        )
-                    )
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        showSettingsDialog = false
-                        settingsPage = "main"
-                    },
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(if (isLandscape) 0.52f else 0.80f)
-                        .widthIn(min = 256.dp, max = 368.dp)
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null
-                        ) {}
-                ) {
-                    // Extended left feathered frosted glass backdrop (fade finishes completely left of icons)
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.03f to Color(0x18000000),
-                                        0.07f to Color(0x66000000),
-                                        0.11f to Color(0xBD000000),
-                                        0.14f to Color(0xF0000000),
-                                        0.16f to Color.Black,
-                                        1.00f to Color.Black
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                            .then(
-                                if (blurUiActive) {
-                                    Modifier.hazeEffect(state = videoHazeState, style = panelHazeStyle)
-                                } else {
-                                    Modifier.background(Color(0xD905070B))
-                                }
-                            )
-                    )
-                    val compactSettings = !isLandscape
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(
-                                start = if (compactSettings) 44.dp else 54.dp,
-                                end = if (compactSettings) 4.dp else 8.dp,
-                                top = if (compactSettings) 4.dp else 6.dp,
-                                bottom = if (compactSettings) 4.dp else 6.dp
-                            )
-                    ) {
-                    when (settingsPage) {
-                        "main" -> {
-                            val speedLabel = if (speeds[speedIndex] == 1f) "Normal" else "${speeds[speedIndex]}x"
-                            val useMkvSubs = playbackMedia?.isMkv == true && mkvSubTracks.isNotEmpty()
-                            val subLabel = if (useMkvSubs) {
-                                when {
-                                    selectedMkvSubId <= 0 -> "Off"
-                                    mkvSubTracks.size > 1 -> mkvSubTracks.firstOrNull { it.id == selectedMkvSubId }?.label ?: "${mkvSubTracks.size} tracks"
-                                    else -> mkvSubTracks.first().label
-                                }
-                            } else {
-                                when {
-                                    availableSubs.isEmpty() -> "None"
-                                    selectedSubIdx < 0 -> "Off"
-                                    availableSubs.size > 1 -> "${availableSubs.size} tracks"
-                                    else -> availableSubs[selectedSubIdx].label
-                                }
-                            }
-                            val sizePct = "${(subSizes[subSizeIndex] * 100).toInt()}%"
-
-                            ArtSettingsMenuRow(
-                                icon = Icons.Outlined.PlayCircleOutline,
-                                label = "Playback Speed",
-                                value = speedLabel,
-                                showChevron = true,
-                                compact = compactSettings,
-                                onClick = { settingsPage = "speed" }
-                            )
-                            if (mkvAudioTracks.isNotEmpty()) {
-                                val curAudioLabel = mkvAudioTracks.firstOrNull { it.id == selectedMkvAudioId }?.label ?: mkvAudioTracks.first().label
-                                ArtSettingsMenuRow(
-                                    icon = Icons.Outlined.Audiotrack,
-                                    label = "Audio Track",
-                                    value = curAudioLabel,
-                                    showChevron = mkvAudioTracks.size >= 2,
-                                    compact = compactSettings,
-                                    onClick = { if (mkvAudioTracks.size >= 2) settingsPage = "audio" }
-                                )
-                            }
-                            ArtSettingsMenuRow(
-                                icon = Icons.Outlined.ClosedCaption,
-                                label = "Subtitles",
-                                value = subLabel,
-                                showChevron = true,
-                                compact = compactSettings,
-                                onClick = { settingsPage = "subs" }
-                            )
-                            ArtSettingsMenuRow(
-                                icon = Icons.Outlined.FormatSize,
-                                label = "Subtitle Size",
-                                value = sizePct,
-                                showChevron = true,
-                                compact = compactSettings,
-                                onClick = { settingsPage = "subsize" }
-                            )
-
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.10f),
-                                modifier = Modifier.padding(vertical = if (compactSettings) 2.dp else 4.dp, horizontal = 12.dp)
-                            )
-
-                            // Always-visible dedicated Swipe Gestures row (Option B):
-                            // Tap text/chevron -> choose Vertical vs Horizontal bar; tap slide switch -> 1-tap On/Off
-                            val swipeItem = controlLayout.firstOrNull { it.id == "swipeGestures" }
-                            val swipeEnabled = swipeItem?.enabled ?: true
-                            val toggleSwipeFn = {
-                                val nextEnabled = !swipeEnabled
-                                updateLayout(controlLayout.map {
-                                    if (it.id == "swipeGestures") it.copy(enabled = nextEnabled) else it
-                                })
-                                showCompactBadge("Swipe Gestures ${if (nextEnabled) "ON" else "OFF"}", false)
-                            }
-                            ArtSettingsMenuRow(
-                                icon = controlIconFor("swipeGestures"),
-                                label = "Swipe Gestures",
-                                value = "",
-                                showChevron = false,
-                                compact = compactSettings,
-                                onClick = { settingsPage = "swipe" },
-                                trailingContent = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        PlayerSettingsSlideSwitch(
-                                            checked = swipeEnabled,
-                                            onToggle = toggleSwipeFn
-                                        )
-                                        Icon(
-                                            Icons.Outlined.ChevronRight,
-                                            contentDescription = null,
-                                            tint = TextMuted,
-                                            modifier = Modifier.size(if (compactSettings) 14.dp else 16.dp)
-                                        )
-                                    }
-                                }
-                            )
-
-                            val menuControls = controlLayout.filter { it.place != "topbar" && it.id != "swipeGestures" }
-                            menuControls.forEach { item ->
-                                if (item.id == "screenLock") {
-                                    ArtSettingsMenuRow(
-                                        icon = controlIconFor(item.id),
-                                        label = item.label,
-                                        value = "Tap",
-                                        showChevron = false,
-                                        compact = compactSettings,
-                                        onClick = {
-                                            showSettingsDialog = false
-                                            isLocked = true
-                                            showHud = false
-                                            showUnlockPill = true
-                                        }
-                                    )
-                                } else {
-                                    val toggleItemFn = {
-                                        val nextEnabled = !item.enabled
-                                        updateLayout(controlLayout.map { if (it.id == item.id) it.copy(enabled = nextEnabled) else it })
-                                        if (item.id == "autoPip") onToggleAutoPip(nextEnabled)
-                                        showCompactBadge("${item.label} ${if (nextEnabled) "ON" else "OFF"}", false)
-                                    }
-                                    ArtSettingsMenuRow(
-                                        icon = controlIconFor(item.id),
-                                        label = item.label,
-                                        value = "",
-                                        showChevron = false,
-                                        compact = compactSettings,
-                                        onClick = toggleItemFn,
-                                        trailingContent = {
-                                            PlayerSettingsSlideSwitch(
-                                                checked = item.enabled,
-                                                onToggle = toggleItemFn
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-
-                            // +85s Skip and Picture-in-Picture are now directly on the player overlay bar
-                        }
-
-                        "speed" -> {
-                            ArtSettingsSubHeader("Playback Speed") { settingsPage = "main" }
-                            speeds.forEachIndexed { idx, spd ->
-                                val lbl = if (spd == 1f) "Normal" else "${spd}x"
-                                ArtSettingsOptionRow(
-                                    label = lbl,
-                                    selected = idx == speedIndex,
-                                    onClick = {
-                                        speedIndex = idx
-                                        runMpvAsync { MPVLib.setPropertyDouble("speed", spd.toDouble()) }
-                                        settingsPage = "main"
-                                    }
-                                )
-                            }
-                        }
-
-                        "audio" -> {
-                            ArtSettingsSubHeader("Audio Track") { settingsPage = "main" }
-                            mkvAudioTracks.forEach { track ->
-                                ArtSettingsOptionRow(
-                                    label = track.label,
-                                    selected = track.id == selectedMkvAudioId,
-                                    onClick = {
-                                        selectedMkvAudioId = track.id
-                                        runMpvAsync { MPVLib.setPropertyString("aid", track.id.toString()) }
-                                        settingsPage = "main"
-                                        showCompactBadge("Audio: ${track.label}", false)
-                                    }
-                                )
-                            }
-                        }
-                        "subs" -> {
-                            ArtSettingsSubHeader("Subtitles") { settingsPage = "main" }
-                            if (playbackMedia?.isMkv == true && mkvSubTracks.isNotEmpty()) {
-                                ArtSettingsOptionRow(
-                                    label = "Off",
-                                    selected = selectedMkvSubId <= 0,
-                                    onClick = {
-                                        selectedMkvSubId = -1
-                                        runMpvAsync { MPVLib.setPropertyString("sid", "no") }
-                                        settingsPage = "main"
-                                    }
-                                )
-                                mkvSubTracks.forEach { track ->
-                                    ArtSettingsOptionRow(
-                                        label = track.label,
-                                        selected = track.id == selectedMkvSubId,
-                                        onClick = {
-                                            selectedMkvSubId = track.id
-                                            runMpvAsync { MPVLib.setPropertyString("sid", track.id.toString()) }
-                                            settingsPage = "main"
-                                        }
-                                    )
-                                }
-                            } else {
-                                ArtSettingsOptionRow(
-                                    label = "Off",
-                                    selected = selectedSubIdx < 0,
-                                    onClick = {
-                                        selectedSubIdx = -1
-                                        settingsPage = "main"
-                                    }
-                                )
-                                availableSubs.forEachIndexed { idx, track ->
-                                    val extTag = track.file.extension.uppercase()
-                                    ArtSettingsOptionRow(
-                                        label = "${track.label} ($extTag)",
-                                        selected = selectedSubIdx == idx,
-                                        onClick = {
-                                            selectedSubIdx = idx
-                                            settingsPage = "main"
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        "swipe" -> {
-                            ArtSettingsSubHeader("Swipe Gestures") { settingsPage = "main" }
-                            ArtSettingsOptionRow(
-                                label = "Vertical Bar (Left / Right)",
-                                selected = swipeHudStyle != com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL,
-                                onClick = {
-                                    onSetSwipeHudStyle(com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_VERTICAL)
-                                    showCompactBadge("Swipe Bar: Vertical", false)
-                                    settingsPage = "main"
-                                }
-                            )
-                            ArtSettingsOptionRow(
-                                label = "Horizontal Bar (Top Center)",
-                                selected = swipeHudStyle == com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL,
-                                onClick = {
-                                    onSetSwipeHudStyle(com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL)
-                                    showCompactBadge("Swipe Bar: Horizontal", false)
-                                    settingsPage = "main"
-                                }
-                            )
-                        }
-                        "subsize" -> {
-                            ArtSettingsSubHeader("Subtitle Size") { settingsPage = "main" }
-                            subSizes.forEachIndexed { idx, scale ->
-                                ArtSettingsOptionRow(
-                                    label = "${(scale * 100).toInt()}%",
-                                    selected = idx == subSizeIndex,
-                                    onClick = {
-                                        subSizeIndex = idx
-                                        settingsPage = "main"
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                }
-            }
+            MpvPlayerSettingsDialog(
+                isLandscape = isLandscape,
+                blurUiActive = blurUiActive,
+                videoHazeState = videoHazeState,
+                settingsPage = settingsPage,
+                onSettingsPageChange = { settingsPage = it },
+                onDismiss = {
+                    showSettingsDialog = false
+                    settingsPage = "main"
+                },
+                speeds = speeds,
+                speedIndex = speedIndex,
+                onSelectSpeed = { idx, spd ->
+                    speedIndex = idx
+                    runMpvAsync { MPVLib.setPropertyDouble("speed", spd.toDouble()) }
+                    settingsPage = "main"
+                },
+                playbackMedia = playbackMedia,
+                mkvAudioTracks = mkvAudioTracks,
+                selectedMkvAudioId = selectedMkvAudioId,
+                onSelectMkvAudio = { track ->
+                    selectedMkvAudioId = track.id
+                    runMpvAsync { MPVLib.setPropertyString("aid", track.id.toString()) }
+                    settingsPage = "main"
+                    showCompactBadge("Audio: ${track.label}", false)
+                },
+                mkvSubTracks = mkvSubTracks,
+                selectedMkvSubId = selectedMkvSubId,
+                onSelectMkvSub = { id ->
+                    selectedMkvSubId = id
+                    runMpvAsync { MPVLib.setPropertyString("sid", if (id > 0) id.toString() else "no") }
+                    settingsPage = "main"
+                },
+                availableSubs = availableSubs,
+                selectedSubIdx = selectedSubIdx,
+                onSelectExternalSub = { idx ->
+                    selectedSubIdx = idx
+                    settingsPage = "main"
+                },
+                subSizes = subSizes,
+                subSizeIndex = subSizeIndex,
+                onSelectSubSize = { idx ->
+                    subSizeIndex = idx
+                    settingsPage = "main"
+                },
+                controlLayout = controlLayout,
+                onUpdateLayout = updateLayout,
+                onToggleAutoPip = onToggleAutoPip,
+                onLockScreen = {
+                    showSettingsDialog = false
+                    isLocked = true
+                    showHud = false
+                    showUnlockPill = true
+                },
+                swipeHudStyle = swipeHudStyle,
+                onSetSwipeHudStyle = onSetSwipeHudStyle,
+                showCompactBadge = showCompactBadge
+            )
         }
 
         // ── Clipped Right-Side Player Controls Panel (Pencil, 100% inside player area, exact existing drag handles) ──
         if (showControlsDialog) {
-            val panelHazeStyle = remember {
-                HazeStyle(
-                    backgroundColor = Color(0xB305070B),
-                    tint = HazeTint(Color(0xA605070B)),
-                    blurRadius = 20.dp
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.0f to Color(0x00000000),
-                            0.30f to Color(0x38000000),
-                            1.0f to Color(0x73000000)
-                        )
-                    )
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) { showControlsDialog = false },
-                contentAlignment = Alignment.CenterEnd
+            MpvControlsEditorDialog(
+                isLandscape = isLandscape,
+                blurUiActive = blurUiActive,
+                videoHazeState = videoHazeState,
+                controlLayout = controlLayout,
+                onUpdateLayout = updateLayout,
+                onToggleAutoPip = onToggleAutoPip,
+                onDismiss = { showControlsDialog = false }
+            )
+        }
+      } // End hudHazeState source container (Video + HUD + Clipped Panels)
+    }
+}
+
+@Composable
+private fun BoxScope.MpvFullscreenSwipeHud(
+    activeSwipe: String,
+    swipeHudStyle: String,
+    swipeHudPct: Int,
+    blurUiActive: Boolean,
+    videoHazeState: HazeState
+) {
+    val isVol = activeSwipe == "volume"
+    val isHorizontalHud = swipeHudStyle == com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL
+    val accentColor = if (isVol) LimeAccent else Color(0xFFFACC15)
+    val pctFraction = (swipeHudPct / 100f).coerceIn(0f, 1f)
+    val swipeIcon = when {
+        isVol && swipeHudPct == 0 -> Icons.Outlined.VolumeOff
+        isVol -> Icons.Outlined.VolumeUp
+        else -> Icons.Outlined.Brightness6
+    }
+    val swipeHazeStyle = remember {
+        HazeStyle(
+            backgroundColor = Color(0x88080A0E),
+            tint = HazeTint(Color(0x66080A0E)),
+            blurRadius = 18.dp
+        )
+    }
+    val swipeBgMod = if (blurUiActive) {
+        Modifier.hazeEffect(
+            state = videoHazeState,
+            style = swipeHazeStyle
+        )
+    } else {
+        Modifier.background(Color(0xCC000000))
+    }
+
+    if (isHorizontalHud) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .displayCutoutPadding()
+                .padding(top = 18.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .then(swipeBgMod)
+                .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Icon(
+                    imageVector = swipeIcon,
+                    contentDescription = if (isVol) "Volume" else "Brightness",
+                    tint = accentColor,
+                    modifier = Modifier.size(17.dp)
+                )
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(if (isLandscape) 0.52f else 0.84f)
-                        .widthIn(min = 264.dp, max = 368.dp)
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null
-                        ) {}
+                        .width(116.dp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x2EFFFFFF)),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    // Extended left feathered frosted glass backdrop (matches Settings panel in portrait & landscape)
                     Box(
                         modifier = Modifier
-                            .matchParentSize()
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.03f to Color(0x18000000),
-                                        0.07f to Color(0x66000000),
-                                        0.11f to Color(0xBD000000),
-                                        0.14f to Color(0xF0000000),
-                                        0.16f to Color.Black,
-                                        1.00f to Color.Black
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                            .then(
-                                if (blurUiActive) {
-                                    Modifier.hazeEffect(state = videoHazeState, style = panelHazeStyle)
-                                } else {
-                                    Modifier.background(Color(0xD905070B))
-                                }
-                            )
+                            .fillMaxHeight()
+                            .fillMaxWidth(pctFraction)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentColor)
                     )
-                    Column(
+                }
+                Text(
+                    text = "$swipeHudPct%",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    } else {
+        val barAlign = if (isVol) Alignment.CenterStart else Alignment.CenterEnd
+        val barPad = if (isVol) Modifier.padding(start = 32.dp) else Modifier.padding(end = 32.dp)
+        Box(
+            modifier = Modifier
+                .align(barAlign)
+                .displayCutoutPadding()
+                .then(barPad)
+                .clip(RoundedCornerShape(18.dp))
+                .then(swipeBgMod)
+                .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(18.dp))
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "$swipeHudPct%",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .width(7.dp)
+                        .height(112.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x2EFFFFFF)),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(
-                                start = if (isLandscape) 54.dp else 44.dp,
-                                end = if (isLandscape) 14.dp else 12.dp,
-                                top = 12.dp,
-                                bottom = 12.dp
+                            .fillMaxHeight(pctFraction)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentColor)
+                    )
+                }
+                Icon(
+                    imageVector = swipeIcon,
+                    contentDescription = if (isVol) "Volume" else "Brightness",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpvPlayerSettingsDialog(
+    isLandscape: Boolean,
+    blurUiActive: Boolean,
+    videoHazeState: HazeState,
+    settingsPage: String,
+    onSettingsPageChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    speeds: List<Float>,
+    speedIndex: Int,
+    onSelectSpeed: (Int, Float) -> Unit,
+    playbackMedia: OfflinePlaybackMedia?,
+    mkvAudioTracks: List<MkvEmbeddedTrack>,
+    selectedMkvAudioId: Int,
+    onSelectMkvAudio: (MkvEmbeddedTrack) -> Unit,
+    mkvSubTracks: List<MkvEmbeddedTrack>,
+    selectedMkvSubId: Int,
+    onSelectMkvSub: (Int) -> Unit,
+    availableSubs: List<OfflineSubtitleTrack>,
+    selectedSubIdx: Int,
+    onSelectExternalSub: (Int) -> Unit,
+    subSizes: List<Double>,
+    subSizeIndex: Int,
+    onSelectSubSize: (Int) -> Unit,
+    controlLayout: List<OfflineControlItem>,
+    onUpdateLayout: (List<OfflineControlItem>) -> Unit,
+    onToggleAutoPip: (Boolean) -> Unit,
+    onLockScreen: () -> Unit,
+    swipeHudStyle: String,
+    onSetSwipeHudStyle: (String) -> Unit,
+    showCompactBadge: (String, Boolean) -> Unit
+) {
+    val panelHazeStyle = remember {
+        HazeStyle(
+            backgroundColor = Color(0xB305070B),
+            tint = HazeTint(Color(0xA605070B)),
+            blurRadius = 20.dp
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    0.0f to Color(0x00000000),
+                    0.35f to Color(0x38000000),
+                    1.0f to Color(0x73000000)
+                )
+            )
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
+        contentAlignment = Alignment.CenterEnd
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(if (isLandscape) 0.52f else 0.80f)
+                .widthIn(min = 256.dp, max = 368.dp)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
+            // Extended left feathered frosted glass backdrop (fade finishes completely left of icons)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.03f to Color(0x18000000),
+                                0.07f to Color(0x66000000),
+                                0.11f to Color(0xBD000000),
+                                0.14f to Color(0xF0000000),
+                                0.16f to Color.Black,
+                                1.00f to Color.Black
                             ),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    .then(
+                        if (blurUiActive) {
+                            Modifier.hazeEffect(state = videoHazeState, style = panelHazeStyle)
+                        } else {
+                            Modifier.background(Color(0xD905070B))
+                        }
+                    )
+            )
+            val compactSettings = !isLandscape
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = if (compactSettings) 44.dp else 54.dp,
+                        end = if (compactSettings) 4.dp else 8.dp,
+                        top = if (compactSettings) 4.dp else 6.dp,
+                        bottom = if (compactSettings) 4.dp else 6.dp
+                    )
+            ) {
+                when (settingsPage) {
+                    "main" -> {
+                        val speedLabel = if (speeds[speedIndex] == 1f) "Normal" else "${speeds[speedIndex]}x"
+                        val useMkvSubs = playbackMedia?.isMkv == true && mkvSubTracks.isNotEmpty()
+                        val subLabel = if (useMkvSubs) {
+                            when {
+                                selectedMkvSubId <= 0 -> "Off"
+                                mkvSubTracks.size > 1 -> mkvSubTracks.firstOrNull { it.id == selectedMkvSubId }?.label ?: "${mkvSubTracks.size} tracks"
+                                else -> mkvSubTracks.first().label
+                            }
+                        } else {
+                            when {
+                                availableSubs.isEmpty() -> "None"
+                                selectedSubIdx < 0 -> "Off"
+                                availableSubs.size > 1 -> "${availableSubs.size} tracks"
+                                else -> availableSubs[selectedSubIdx].label
+                            }
+                        }
+                        val sizePct = "${(subSizes[subSizeIndex] * 100).toInt()}%"
+
+                        ArtSettingsMenuRow(
+                            icon = Icons.Outlined.PlayCircleOutline,
+                            label = "Playback Speed",
+                            value = speedLabel,
+                            showChevron = true,
+                            compact = compactSettings,
+                            onClick = { onSettingsPageChange("speed") }
+                        )
+                        if (mkvAudioTracks.isNotEmpty()) {
+                            val curAudioLabel = mkvAudioTracks.firstOrNull { it.id == selectedMkvAudioId }?.label ?: mkvAudioTracks.first().label
+                            ArtSettingsMenuRow(
+                                icon = Icons.Outlined.Audiotrack,
+                                label = "Audio Track",
+                                value = curAudioLabel,
+                                showChevron = mkvAudioTracks.size >= 2,
+                                compact = compactSettings,
+                                onClick = { if (mkvAudioTracks.size >= 2) onSettingsPageChange("audio") }
+                            )
+                        }
+                        ArtSettingsMenuRow(
+                            icon = Icons.Outlined.ClosedCaption,
+                            label = "Subtitles",
+                            value = subLabel,
+                            showChevron = true,
+                            compact = compactSettings,
+                            onClick = { onSettingsPageChange("subs") }
+                        )
+                        ArtSettingsMenuRow(
+                            icon = Icons.Outlined.FormatSize,
+                            label = "Subtitle Size",
+                            value = sizePct,
+                            showChevron = true,
+                            compact = compactSettings,
+                            onClick = { onSettingsPageChange("subsize") }
+                        )
+
+                        HorizontalDivider(
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.padding(vertical = if (compactSettings) 2.dp else 4.dp, horizontal = 12.dp)
+                        )
+
+                        // Always-visible dedicated Swipe Gestures row (Option B):
+                        // Tap text/chevron -> choose Vertical vs Horizontal bar; tap slide switch -> 1-tap On/Off
+                        val swipeItem = controlLayout.firstOrNull { it.id == "swipeGestures" }
+                        val swipeEnabled = swipeItem?.enabled ?: true
+                        val toggleSwipeFn = {
+                            val nextEnabled = !swipeEnabled
+                            onUpdateLayout(controlLayout.map {
+                                if (it.id == "swipeGestures") it.copy(enabled = nextEnabled) else it
+                            })
+                            showCompactBadge("Swipe Gestures ${if (nextEnabled) "ON" else "OFF"}", false)
+                        }
+                        ArtSettingsMenuRow(
+                            icon = controlIconFor("swipeGestures"),
+                            label = "Swipe Gestures",
+                            value = "",
+                            showChevron = false,
+                            compact = compactSettings,
+                            onClick = { onSettingsPageChange("swipe") },
+                            trailingContent = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PlayerSettingsSlideSwitch(
+                                        checked = swipeEnabled,
+                                        onToggle = toggleSwipeFn
+                                    )
+                                    Icon(
+                                        Icons.Outlined.ChevronRight,
+                                        contentDescription = null,
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(if (compactSettings) 14.dp else 16.dp)
+                                    )
+                                }
+                            }
+                        )
+
+                        val menuControls = controlLayout.filter { it.place != "topbar" && it.id != "swipeGestures" }
+                        menuControls.forEach { item ->
+                            if (item.id == "screenLock") {
+                                ArtSettingsMenuRow(
+                                    icon = controlIconFor(item.id),
+                                    label = item.label,
+                                    value = "Tap",
+                                    showChevron = false,
+                                    compact = compactSettings,
+                                    onClick = onLockScreen
+                                )
+                            } else {
+                                val toggleItemFn = {
+                                    val nextEnabled = !item.enabled
+                                    onUpdateLayout(controlLayout.map { if (it.id == item.id) it.copy(enabled = nextEnabled) else it })
+                                    if (item.id == "autoPip") onToggleAutoPip(nextEnabled)
+                                    showCompactBadge("${item.label} ${if (nextEnabled) "ON" else "OFF"}", false)
+                                }
+                                ArtSettingsMenuRow(
+                                    icon = controlIconFor(item.id),
+                                    label = item.label,
+                                    value = "",
+                                    showChevron = false,
+                                    compact = compactSettings,
+                                    onClick = toggleItemFn,
+                                    trailingContent = {
+                                        PlayerSettingsSlideSwitch(
+                                            checked = item.enabled,
+                                            onToggle = toggleItemFn
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        // +85s Skip and Picture-in-Picture are now directly on the player overlay bar
+                    }
+
+                    "speed" -> {
+                        ArtSettingsSubHeader("Playback Speed") { onSettingsPageChange("main") }
+                        speeds.forEachIndexed { idx, spd ->
+                            val lbl = if (spd == 1f) "Normal" else "${spd}x"
+                            ArtSettingsOptionRow(
+                                label = lbl,
+                                selected = idx == speedIndex,
+                                onClick = { onSelectSpeed(idx, spd) }
+                            )
+                        }
+                    }
+
+                    "audio" -> {
+                        ArtSettingsSubHeader("Audio Track") { onSettingsPageChange("main") }
+                        mkvAudioTracks.forEach { track ->
+                            ArtSettingsOptionRow(
+                                label = track.label,
+                                selected = track.id == selectedMkvAudioId,
+                                onClick = { onSelectMkvAudio(track) }
+                            )
+                        }
+                    }
+
+                    "subs" -> {
+                        ArtSettingsSubHeader("Subtitles") { onSettingsPageChange("main") }
+                        if (playbackMedia?.isMkv == true && mkvSubTracks.isNotEmpty()) {
+                            ArtSettingsOptionRow(
+                                label = "Off",
+                                selected = selectedMkvSubId <= 0,
+                                onClick = { onSelectMkvSub(-1) }
+                            )
+                            mkvSubTracks.forEach { track ->
+                                ArtSettingsOptionRow(
+                                    label = track.label,
+                                    selected = track.id == selectedMkvSubId,
+                                    onClick = { onSelectMkvSub(track.id) }
+                                )
+                            }
+                        } else {
+                            ArtSettingsOptionRow(
+                                label = "Off",
+                                selected = selectedSubIdx < 0,
+                                onClick = { onSelectExternalSub(-1) }
+                            )
+                            availableSubs.forEachIndexed { idx, track ->
+                                val extTag = track.file.extension.uppercase()
+                                ArtSettingsOptionRow(
+                                    label = "${track.label} ($extTag)",
+                                    selected = selectedSubIdx == idx,
+                                    onClick = { onSelectExternalSub(idx) }
+                                )
+                            }
+                        }
+                    }
+
+                    "swipe" -> {
+                        ArtSettingsSubHeader("Swipe Gestures") { onSettingsPageChange("main") }
+                        ArtSettingsOptionRow(
+                            label = "Vertical Bar (Left / Right)",
+                            selected = swipeHudStyle != com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL,
+                            onClick = {
+                                onSetSwipeHudStyle(com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_VERTICAL)
+                                showCompactBadge("Swipe Bar: Vertical", false)
+                                onSettingsPageChange("main")
+                            }
+                        )
+                        ArtSettingsOptionRow(
+                            label = "Horizontal Bar (Top Center)",
+                            selected = swipeHudStyle == com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL,
+                            onClick = {
+                                onSetSwipeHudStyle(com.obitoabyss.reanimex.data.SitePrefs.SWIPE_HUD_HORIZONTAL)
+                                showCompactBadge("Swipe Bar: Horizontal", false)
+                                onSettingsPageChange("main")
+                            }
+                        )
+                    }
+
+                    "subsize" -> {
+                        ArtSettingsSubHeader("Subtitle Size") { onSettingsPageChange("main") }
+                        subSizes.forEachIndexed { idx, scale ->
+                            ArtSettingsOptionRow(
+                                label = "${(scale * 100).toInt()}%",
+                                selected = idx == subSizeIndex,
+                                onClick = { onSelectSubSize(idx) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MpvControlsEditorDialog(
+    isLandscape: Boolean,
+    blurUiActive: Boolean,
+    videoHazeState: HazeState,
+    controlLayout: List<OfflineControlItem>,
+    onUpdateLayout: (List<OfflineControlItem>) -> Unit,
+    onToggleAutoPip: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val panelHazeStyle = remember {
+        HazeStyle(
+            backgroundColor = Color(0xB305070B),
+            tint = HazeTint(Color(0xA605070B)),
+            blurRadius = 20.dp
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    0.0f to Color(0x00000000),
+                    0.30f to Color(0x38000000),
+                    1.0f to Color(0x73000000)
+                )
+            )
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            ),
+        contentAlignment = Alignment.CenterEnd
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(if (isLandscape) 0.52f else 0.84f)
+                .widthIn(min = 264.dp, max = 368.dp)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) {}
+        ) {
+            // Extended left feathered frosted glass backdrop (matches Settings panel in portrait & landscape)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.03f to Color(0x18000000),
+                                0.07f to Color(0x66000000),
+                                0.11f to Color(0xBD000000),
+                                0.14f to Color(0xF0000000),
+                                0.16f to Color.Black,
+                                1.00f to Color.Black
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                    .then(
+                        if (blurUiActive) {
+                            Modifier.hazeEffect(state = videoHazeState, style = panelHazeStyle)
+                        } else {
+                            Modifier.background(Color(0xD905070B))
+                        }
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = if (isLandscape) 54.dp else 44.dp,
+                        end = if (isLandscape) 14.dp else 12.dp,
+                        top = 12.dp,
+                        bottom = 12.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Player Controls", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x2E84CC16))
+                            .border(1.dp, LimeAccent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Player Controls", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Box(
+                        Text("Done", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                // Parent-owned smooth GPU-accelerated drag-to-reorder slots (zero JSON writes mid-drag!)
+                val initialSlots = remember {
+                    buildList {
+                        controlLayout.filter { it.place == "topbar" }.forEach { add(it.id) }
+                        add("__DIVIDER__")
+                        controlLayout.filter { it.place != "topbar" }.forEach { add(it.id) }
+                    }
+                }
+                var workingSlots by remember { mutableStateOf(initialSlots) }
+                var draggingId by remember { mutableStateOf<String?>(null) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                val rowPitchPx = with(LocalDensity.current) { 52.dp.toPx() }
+                val latestLayout by rememberUpdatedState(controlLayout)
+
+                val commitSlotsToLayout: (List<String>) -> Unit = { slots ->
+                    val divIdx = slots.indexOf("__DIVIDER__")
+                    val byId = latestLayout.associateBy { it.id }
+                    val rebuilt = mutableListOf<OfflineControlItem>()
+                    slots.forEachIndexed { idx, id ->
+                        if (id != "__DIVIDER__") {
+                            byId[id]?.let { orig ->
+                                rebuilt.add(orig.copy(place = if (idx < divIdx) "topbar" else "menu"))
+                            }
+                        }
+                    }
+                    onUpdateLayout(rebuilt)
+                }
+
+                workingSlots.forEach { slotId ->
+                    key(slotId) {
+                        if (slotId == "__DIVIDER__") {
+                            Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0x2E84CC16))
-                                    .border(1.dp, LimeAccent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                    .clickable { showControlsDialog = false }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Done", color = LimeAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.14f))
+                                Text(
+                                    "Above: Player · Below: Settings",
+                                    color = TextMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.14f))
                             }
-                        }
-
-                        // Parent-owned smooth GPU-accelerated drag-to-reorder slots (zero JSON writes mid-drag!)
-                        val initialSlots = remember(showControlsDialog) {
-                            buildList {
-                                controlLayout.filter { it.place == "topbar" }.forEach { add(it.id) }
-                                add("__DIVIDER__")
-                                controlLayout.filter { it.place != "topbar" }.forEach { add(it.id) }
-                            }
-                        }
-                        var workingSlots by remember(showControlsDialog) { mutableStateOf(initialSlots) }
-                        var draggingId by remember(showControlsDialog) { mutableStateOf<String?>(null) }
-                        var dragOffsetY by remember(showControlsDialog) { mutableFloatStateOf(0f) }
-                        val rowPitchPx = with(LocalDensity.current) { 52.dp.toPx() }
-                        val latestLayout by rememberUpdatedState(controlLayout)
-
-                        val commitSlotsToLayout: (List<String>) -> Unit = { slots ->
-                            val divIdx = slots.indexOf("__DIVIDER__")
-                            val byId = latestLayout.associateBy { it.id }
-                            val rebuilt = mutableListOf<OfflineControlItem>()
-                            slots.forEachIndexed { idx, id ->
-                                if (id != "__DIVIDER__") {
-                                    byId[id]?.let { orig ->
-                                        rebuilt.add(orig.copy(place = if (idx < divIdx) "topbar" else "menu"))
-                                    }
-                                }
-                            }
-                            updateLayout(rebuilt)
-                        }
-
-                        workingSlots.forEach { slotId ->
-                            key(slotId) {
-                                if (slotId == "__DIVIDER__") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.14f))
-                                        Text(
-                                            "Above: Player · Below: Settings",
-                                            color = TextMuted,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        HorizontalDivider(modifier = Modifier.weight(1f), color = Color.White.copy(alpha = 0.14f))
-                                    }
-                                } else {
-                                    val item = controlLayout.firstOrNull { it.id == slotId }
-                                    if (item != null) {
-                                        val isDragging = draggingId == slotId
-                                        PlayerControlEditorRow(
-                                            item = item,
-                                            isDragging = isDragging,
-                                            dragOffsetY = if (isDragging) dragOffsetY else 0f,
-                                            onToggle = {
-                                                val nextOn = !item.enabled
-                                                updateLayout(controlLayout.map { if (it.id == item.id) it.copy(enabled = nextOn) else it })
-                                                if (item.id == "autoPip") onToggleAutoPip(nextOn)
-                                            },
-                                            onDragStart = {
-                                                draggingId = slotId
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragDelta = { dy ->
-                                                dragOffsetY += dy
-                                                val curIdx = workingSlots.indexOf(slotId)
-                                                if (curIdx >= 0) {
-                                                    if (dragOffsetY > rowPitchPx * 0.55f && curIdx < workingSlots.lastIndex) {
-                                                        val swapped = workingSlots.toMutableList()
-                                                        swapped.removeAt(curIdx)
-                                                        swapped.add(curIdx + 1, slotId)
-                                                        workingSlots = swapped
-                                                        dragOffsetY -= rowPitchPx
-                                                    } else if (dragOffsetY < -rowPitchPx * 0.55f && curIdx > 0) {
-                                                        val swapped = workingSlots.toMutableList()
-                                                        swapped.removeAt(curIdx)
-                                                        swapped.add(curIdx - 1, slotId)
-                                                        workingSlots = swapped
-                                                        dragOffsetY += rowPitchPx
-                                                    }
-                                                }
-                                            },
-                                            onDragEnd = {
-                                                draggingId = null
-                                                dragOffsetY = 0f
-                                                commitSlotsToLayout(workingSlots)
+                        } else {
+                            val item = controlLayout.firstOrNull { it.id == slotId }
+                            if (item != null) {
+                                val isDragging = draggingId == slotId
+                                PlayerControlEditorRow(
+                                    item = item,
+                                    isDragging = isDragging,
+                                    dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                                    onToggle = {
+                                        val nextOn = !item.enabled
+                                        onUpdateLayout(controlLayout.map { if (it.id == item.id) it.copy(enabled = nextOn) else it })
+                                        if (item.id == "autoPip") onToggleAutoPip(nextOn)
+                                    },
+                                    onDragStart = {
+                                        draggingId = slotId
+                                        dragOffsetY = 0f
+                                    },
+                                    onDragDelta = { dy ->
+                                        dragOffsetY += dy
+                                        val curIdx = workingSlots.indexOf(slotId)
+                                        if (curIdx >= 0) {
+                                            if (dragOffsetY > rowPitchPx * 0.55f && curIdx < workingSlots.lastIndex) {
+                                                val swapped = workingSlots.toMutableList()
+                                                swapped.removeAt(curIdx)
+                                                swapped.add(curIdx + 1, slotId)
+                                                workingSlots = swapped
+                                                dragOffsetY -= rowPitchPx
+                                            } else if (dragOffsetY < -rowPitchPx * 0.55f && curIdx > 0) {
+                                                val swapped = workingSlots.toMutableList()
+                                                swapped.removeAt(curIdx)
+                                                swapped.add(curIdx - 1, slotId)
+                                                workingSlots = swapped
+                                                dragOffsetY += rowPitchPx
                                             }
-                                        )
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingId = null
+                                        dragOffsetY = 0f
+                                        commitSlotsToLayout(workingSlots)
                                     }
-                                }
+                                )
                             }
                         }
                     }
                 }
             }
         }
-      } // End hudHazeState source container (Video + HUD + Clipped Panels)
     }
 }
 
