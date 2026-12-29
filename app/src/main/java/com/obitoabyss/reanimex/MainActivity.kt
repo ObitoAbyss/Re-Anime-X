@@ -373,6 +373,26 @@ class MainActivity : FragmentActivity() {
     private var onUpdateInlineRectCallback: ((Float, Float, Float, Float, Float) -> Unit)? = null
     private var onClearInlineOfflineCallback: (() -> Unit)? = null
     private var onWebOverlayActiveCallback: ((Boolean) -> Unit)? = null
+    private val pendingOpenDownloadsState = mutableStateOf(false)
+    private val pendingOpenUpdateState = mutableStateOf(false)
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra("reanimex_open_downloads", false)) {
+            intent.removeExtra("reanimex_open_downloads")
+            pendingOpenDownloadsState.value = true
+        }
+        if (intent.getBooleanExtra("reanimex_open_update", false)) {
+            intent.removeExtra("reanimex_open_update")
+            pendingOpenUpdateState.value = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
 
     private object UiLayer {
         const val WEB_CONTENT = 0f
@@ -1851,7 +1871,7 @@ class MainActivity : FragmentActivity() {
         hlsPrefetchEngine = HlsPrefetchEngine(applicationContext, debugLogger, downloadOwnershipRegistry)
         downloadQueueManager = DownloadQueueManager(applicationContext, debugLogger)
         aniyomiExtensionManager = AniyomiExtensionManager(applicationContext, debugLogger)
-        hlsPrefetchEngine.preferredQuality = activeSettings.downloadQuality
+        hlsPrefetchEngine.preferredQuality = initialSettings.downloadQuality
         installedExtensionsState.value = aniyomiExtensionManager.scanInstalledExtensions()
         lifecycleScope.launch {
             offlineChromeBitmapsState.value = OfflineChromeCache.loadCachedBitmaps(applicationContext)
@@ -2048,6 +2068,7 @@ class MainActivity : FragmentActivity() {
             }
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, pipFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        handleDeepLinkIntent(intent)
 
         setContent {
             ReAnimeXTheme {
@@ -2259,12 +2280,45 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) {
             sitePrefs.markUpdateChecked()
             val res = withContext(Dispatchers.IO) {
-                AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = BuildConfig.IS_NIGHTLY)
+                AppUpdater.checkLatestRelease(
+                    settings.githubUpdateToken,
+                    includePreReleases = BuildConfig.IS_NIGHTLY || settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+                )
             }
             res.onSuccess { rel ->
                 if (rel.isNewer) {
                     availableUpdate = rel
                     notifyUpdateAvailable(rel)
+                }
+            }
+        }
+        val pendingOpenDownloads by pendingOpenDownloadsState
+        val pendingOpenUpdate by pendingOpenUpdateState
+        LaunchedEffect(pendingOpenDownloads) {
+            if (pendingOpenDownloads) {
+                pendingOpenDownloadsState.value = false
+                if (onOpenDownloadsTabCallback != null) {
+                    onOpenDownloadsTabCallback?.invoke()
+                } else {
+                    webView?.loadUrl(ReAnimeWebController.OFFLINE_DOWNLOADS_URL)
+                }
+            }
+        }
+        LaunchedEffect(pendingOpenUpdate) {
+            if (pendingOpenUpdate) {
+                pendingOpenUpdateState.value = false
+                if (availableUpdate == null && !isCheckingUpdate) {
+                    isCheckingUpdate = true
+                    val res = withContext(Dispatchers.IO) {
+                        AppUpdater.checkLatestRelease(
+                            settings.githubUpdateToken,
+                            includePreReleases = BuildConfig.IS_NIGHTLY || settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+                        )
+                    }
+                    isCheckingUpdate = false
+                    res.onSuccess { rel ->
+                        if (rel.isNewer) availableUpdate = rel else showSettings = true
+                    }.onFailure { showSettings = true }
                 }
             }
         }
@@ -4011,7 +4065,10 @@ class MainActivity : FragmentActivity() {
                             statusMessage = "Checking GitHub Releases..."
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
-                                    AppUpdater.checkLatestRelease(settings.githubUpdateToken, includePreReleases = BuildConfig.IS_NIGHTLY)
+                                    AppUpdater.checkLatestRelease(
+                                        settings.githubUpdateToken,
+                                        includePreReleases = BuildConfig.IS_NIGHTLY || settings.updateChannel == SitePrefs.UPDATE_CHANNEL_BETA
+                                    )
                                 }
                                 isCheckingUpdate = false
                                 sitePrefs.markUpdateChecked()

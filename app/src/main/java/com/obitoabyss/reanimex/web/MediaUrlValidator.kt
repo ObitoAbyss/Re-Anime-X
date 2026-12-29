@@ -112,7 +112,7 @@ object MediaUrlValidator {
         if (scheme != "http") return false
         if (rawHost != "localhost" && rawHost != "127.0.0.1") return false
         if (uri.port <= 0) return false
-        return uri.rawPath?.startsWith("/_kp/") == true || registeredExtensionLoopbackPorts.contains(uri.port)
+        return registeredExtensionLoopbackPorts.contains(uri.port)
     }
 
     fun isSameOrigin(a: URI, b: URI): Boolean {

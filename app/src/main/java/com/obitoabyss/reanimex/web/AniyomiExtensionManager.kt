@@ -292,7 +292,7 @@ class AniyomiExtensionManager(
         var deletedAny = false
         dir.listFiles()?.forEach { file ->
             if (!file.isFile) return@forEach
-            val matchesName = file.name.startsWith(safePrefix) || file.name.contains(cleanPkg, ignoreCase = true)
+            val matchesName = file.name.startsWith(safePrefix)
             val matchesPkg = if (!matchesName && file.name.endsWith(".apk", ignoreCase = true)) {
                 runCatching {
                     val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -423,7 +423,7 @@ class AniyomiExtensionManager(
                 }
             }
             error("resolveVideo('${video.videoTitle}') returned no valid HTTP URL")
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     private fun normalizeTitle(s: String): String =
@@ -847,7 +847,8 @@ class AniyomiExtensionManager(
 
             if (hlsTaggedVideos.isEmpty() && deferredDirectCandidate != null) {
                 val (hName, ddlCand) = deferredDirectCandidate!!
-                val resolvedDdl = resolveSingleVideoStrict(source, ddlCand)
+                val resolvedDdl = withTimeoutOrNull(15_000L) { resolveSingleVideoStrict(source, ddlCand) }
+                    ?: Result.failure(java.util.concurrent.TimeoutException("Timed out resolving deferred direct hoster '$hName'"))
                 if (resolvedDdl.isSuccess) {
                     val v = resolvedDdl.getOrThrow()
                     logger.log("EXT", "No HLS hosters available; using deferred direct hoster '$hName' -> ${v.videoTitle}")
@@ -932,7 +933,7 @@ class AniyomiExtensionManager(
                         v.resolution ?: Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE).find(v.videoTitle)
                             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 9999
                     } ?: altPool.first()
-                    val altResolved = resolveSingleVideoStrict(source, altRaw).getOrNull()
+                    val altResolved = withTimeoutOrNull(15_000L) { resolveSingleVideoStrict(source, altRaw) }?.getOrNull()
                     val candidateUrl = altResolved?.videoUrl?.takeIf { it.startsWith("http") }
                     if (!candidateUrl.isNullOrBlank() && candidateUrl != chosenVideo.videoUrl) {
                         altAudioUrl = candidateUrl
@@ -973,7 +974,7 @@ class AniyomiExtensionManager(
             } else {
                 primaryBuilt
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     companion object {

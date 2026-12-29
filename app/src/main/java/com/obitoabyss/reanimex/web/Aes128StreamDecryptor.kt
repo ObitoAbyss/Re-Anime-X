@@ -101,6 +101,7 @@ object Aes128StreamDecryptor {
             require(key.size == 16) { "AES-128 key must be exactly 16 bytes, got ${key.size}" }
             require(iv.size == 16) { "AES-128 IV must be exactly 16 bytes, got ${iv.size}" }
             require(src.exists() && src.length() > 0L) { "Encrypted segment is missing or empty" }
+            require(src.length() <= 8L * 1024L * 1024L) { "Encrypted segment exceeds 8 MB in-memory cap (${src.length()} B)" }
             require(src.length() % 16L == 0L) {
                 "AES-128-CBC ciphertext length (${src.length()}) is not a multiple of 16 bytes"
             }

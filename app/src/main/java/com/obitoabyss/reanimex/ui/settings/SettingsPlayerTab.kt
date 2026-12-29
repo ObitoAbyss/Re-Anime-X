@@ -360,6 +360,9 @@ internal fun PipControlsEditorView(
 
     val slots: List<String?> = List(3) { idx -> activeButtons.getOrNull(idx) }
 
+    val density = LocalDensity.current
+    val hitRadiusPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val halfDragPx = remember(density) { with(density) { 29.dp.toPx() } }
     var containerRootPos by remember { mutableStateOf(Offset.Zero) }
     val slotCenters = remember { mutableStateMapOf<Int, Offset>() }
     var draggingId by remember { mutableStateOf<String?>(null) }
@@ -372,7 +375,7 @@ internal fun PipControlsEditorView(
         var bestDist = Float.MAX_VALUE
         slotCenters.forEach { (idx, center) ->
             val d = hypot(fingerRoot.x - center.x, fingerRoot.y - center.y)
-            if (d < 135f && d < bestDist) {
+            if (d < hitRadiusPx && d < bestDist) {
                 bestDist = d
                 bestIdx = idx
             }
@@ -695,8 +698,8 @@ internal fun PipControlsEditorView(
 
         draggingId?.let { activeDragId ->
             metaFor(activeDragId)?.let { meta ->
-                val relX = (dragFingerRoot.x - containerRootPos.x).roundToInt() - 78
-                val relY = (dragFingerRoot.y - containerRootPos.y).roundToInt() - 78
+                val relX = (dragFingerRoot.x - containerRootPos.x - halfDragPx).roundToInt()
+                val relY = (dragFingerRoot.y - containerRootPos.y - halfDragPx).roundToInt()
                 Box(
                     modifier = Modifier
                         .zIndex(25f)

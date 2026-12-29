@@ -162,13 +162,17 @@ object MkvPacker {
         val tmpOut = File(outputMkv.parentFile, "${outputMkv.name}.work")
         if (tmpOut.exists()) tmpOut.delete()
 
-        val vStream = TsSampleReader(videoTs, vProbe.videoPid, if (!hasExternalAudio && hasPrimaryAudio) vProbe.audioPid else -1)
+        val vStream = TsSampleReader(videoTs, vProbe.videoPid, -1)
         val audioTracks = mutableListOf<ProbedAudioTrack>()
         val rejectedAudioTracks = mutableListOf<Pair<String, String>>()
         val writtenFramesByTrackNum = HashMap<Int, Int>()
         var nextAudioTrackNum = 2
         if (hasPrimaryAudio && aProbe.aacConfig != null) {
-            val primaryReader = if (hasExternalAudio) TsSampleReader(audioTs!!, -1, aProbe.audioPid) else null
+            val primaryReader = if (hasExternalAudio) {
+                TsSampleReader(audioTs!!, -1, aProbe.audioPid)
+            } else {
+                TsSampleReader(videoTs, -1, vProbe.audioPid)
+            }
             audioTracks.add(
                 ProbedAudioTrack(
                     trackId = if (hasExternalAudio) primaryAudioTrackId else "",
@@ -310,7 +314,11 @@ object MkvPacker {
                         val track = parsedSubs[t]
                         while (subIndices[t] < track.cues.size && track.cues[subIndices[t]].startMs <= upToMs) {
                             val cue = track.cues[subIndices[t]++]
-                            val safeCueStart = cue.startMs.coerceAtLeast(0L)
+                            val safeCueStart = if (clusterInitialized && cue.startMs < clusterStartMs) {
+                                clusterStartMs
+                            } else {
+                                cue.startMs.coerceAtLeast(0L)
+                            }
                             if (!clusterInitialized) {
                                 startCluster(safeCueStart, recordCue = true)
                             }
@@ -352,7 +360,7 @@ object MkvPacker {
                             startCluster(vPts, recordCue = true)
                         } else {
                             val rel = vPts - clusterStartMs
-                            if ((s.isKeyFrame && rel >= 2000L) || rel > 30_000L || clusterBuf.size() > 3 * 1024 * 1024) {
+                            if ((s.isKeyFrame && rel >= 2000L) || rel !in -32_000L..30_000L || clusterBuf.size() > 3 * 1024 * 1024) {
                                 flushCluster()
                                 startCluster(vPts, recordCue = s.isKeyFrame)
                             }
@@ -370,7 +378,7 @@ object MkvPacker {
                             startCluster(bestAPts, recordCue = false)
                         } else {
                             val rel = bestAPts - clusterStartMs
-                            if (rel > 30_000L || clusterBuf.size() > 3 * 1024 * 1024) {
+                            if (rel !in -32_000L..30_000L || clusterBuf.size() > 3 * 1024 * 1024) {
                                 flushCluster()
                                 startCluster(bestAPts, recordCue = false)
                             }
@@ -828,7 +836,7 @@ object MkvPacker {
         val sampleRates = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
         var off = 0
         while (off + 7 <= raw.size) {
-            if ((raw[off].toInt() and 0xFF) != 0xFF || (raw[off + 1].toInt() and 0xF0) != 0xF0) {
+            if ((raw[off].toInt() and 0xFF) != 0xFF || (raw[off + 1].toInt() and 0xF6) != 0xF0) {
                 off++
                 continue
             }
@@ -852,7 +860,7 @@ object MkvPacker {
         var off = 0
         var frameIdx = 0
         while (off + 7 <= raw.size) {
-            if ((raw[off].toInt() and 0xFF) != 0xFF || (raw[off + 1].toInt() and 0xF0) != 0xF0) {
+            if ((raw[off].toInt() and 0xFF) != 0xFF || (raw[off + 1].toInt() and 0xF6) != 0xF0) {
                 off++
                 continue
             }

@@ -972,9 +972,9 @@ private fun OfflineWatchPageBody(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (animeMeta.studio.isNotBlank()) MetaLineRow("Studio:", animeMeta.studio)
-                            if (animeMeta.aired.isNotBlank()) MetaLineRow("Aired:", animeMeta.aired)
-                            if (animeMeta.genres.isNotEmpty()) MetaLineRow("Genres:", animeMeta.genres.joinToString(", "))
+                            if (animeMeta.studio.isNotBlank()) MetaLineRow("Studio", animeMeta.studio)
+                            if (animeMeta.aired.isNotBlank()) MetaLineRow("Aired", animeMeta.aired)
+                            if (animeMeta.genres.isNotEmpty()) MetaLineRow("Genres", animeMeta.genres.joinToString(", "))
                         }
                     }
                     Row(

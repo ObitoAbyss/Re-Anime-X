@@ -171,10 +171,15 @@ class AniyomiAndOwnershipTest {
             ExtensionStreamType.DIRECT_FILE,
             AniyomiMatcherRules.classifyStreamType(ExtensionStreamType.UNKNOWN, "https://cdn.example/video.mp4?token=1")
         )
-        assertEquals(
-            ExtensionStreamType.HLS,
-            AniyomiMatcherRules.classifyStreamType(ExtensionStreamType.UNKNOWN, "http://127.0.0.1:40541/_kp/stream?id=abc")
-        )
+        MediaUrlValidator.registerExtensionLoopbackPort(40541)
+        try {
+            assertEquals(
+                ExtensionStreamType.HLS,
+                AniyomiMatcherRules.classifyStreamType(ExtensionStreamType.UNKNOWN, "http://127.0.0.1:40541/_kp/stream?id=abc")
+            )
+        } finally {
+            MediaUrlValidator.unregisterExtensionLoopbackPort(40541)
+        }
         assertEquals(
             ExtensionStreamType.HLS,
             AniyomiMatcherRules.classifyStreamType(ExtensionStreamType.UNKNOWN, "https://cdn.example/master.m3u8")

@@ -734,15 +734,25 @@ internal fun SettingsSavedTab(
     }
 
     // Segmented Library / Queue Switcher (deduplicated by episodeKey)
+    fun resolveEffectiveQueueStatus(item: QueuedDownloadItem): DownloadStatus {
+        val lv = downloadProgressMap[item.episodeKey]
+        return when {
+            item.status == DownloadStatus.PAUSED -> DownloadStatus.PAUSED
+            item.status == DownloadStatus.FAILED -> DownloadStatus.FAILED
+            lv?.status == DownloadStatus.PACKING_MKV -> DownloadStatus.PACKING_MKV
+            lv?.status == DownloadStatus.DOWNLOADING -> DownloadStatus.DOWNLOADING
+            else -> item.status
+        }
+    }
     val dedupedDownloadQueue = remember(downloadQueue) { downloadQueue.distinctBy { it.episodeKey } }
     val failedQueueCount = dedupedDownloadQueue.count { it.status == DownloadStatus.FAILED }
     val activeQueueCount = dedupedDownloadQueue.count { q ->
-        val st = downloadProgressMap[q.episodeKey]?.status ?: q.status
+        val st = resolveEffectiveQueueStatus(q)
         st == DownloadStatus.DOWNLOADING || st == DownloadStatus.PACKING_MKV
     }
     val queueBadgeColor = when {
         activeQueueCount > 0 -> LimeAccent
-        isQueuePaused && downloadQueue.size > 0 -> Color(0xFFFACC15)
+        isQueuePaused && dedupedDownloadQueue.isNotEmpty() -> Color(0xFFFACC15)
         failedQueueCount > 0 -> DangerRed
         savedSubTab == 1 -> LimeAccent
         else -> TextMuted
@@ -757,7 +767,7 @@ internal fun SettingsSavedTab(
         height = 38.dp,
         badges = listOf(
             completedEpisodes.size to (if (savedSubTab == 0) LimeAccent else TextMuted),
-            downloadQueue.size to queueBadgeColor
+            dedupedDownloadQueue.size to queueBadgeColor
         )
     )
 
@@ -765,7 +775,7 @@ internal fun SettingsSavedTab(
         // ======================================================
         // QUEUE MANAGER VIEW
         // ======================================================
-        if (downloadQueue.isEmpty()) {
+        if (dedupedDownloadQueue.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1302,7 +1312,7 @@ internal fun SettingsSavedTab(
 
                     AnimatedVisibility(visible = isExpanded) {
                         Column(Modifier.fillMaxWidth()) {
-                            eps.sortedBy { it.ep.toIntOrNull() ?: 9999 }.forEach { item ->
+                            eps.sortedWith(compareBy({ it.ep.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.ep })).forEach { item ->
                                 ReDivider()
                                 Row(
                                     modifier = Modifier

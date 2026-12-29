@@ -925,7 +925,7 @@ internal fun AppLockSubPage(
                                     }
                                 )
                             }
-                            if (settings.appLockPin.isBlank()) {
+                            if (settings.appLockPin.isBlank() || (isDigits && settings.appLockPin.any { !it.isDigit() })) {
                                 Text(
                                     text = if (isDigits) "Save at least 4 digits to lock with a PIN." else "Save a password to lock with a password.",
                                     color = Color(0xFFFBBF24),

@@ -380,14 +380,27 @@ class LocalHlsLoopbackProxy(
                     return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.HttpError(
                         resp.code,
                         "HTTP ${resp.code}",
-                        isPermanent = resp.code in listOf(400, 401, 404, 410, 416)
+                        isPermanent = resp.code in listOf(400, 401, 403, 404, 410, 416)
                     )
                 }
-                val bytes = resp.body?.bytes() ?: return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.IoError("Empty key body")
-                if (bytes.size != 16) {
-                    return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.ValidationError("Expected 16-byte AES key, got ${bytes.size}")
+                val contentLen = resp.body?.contentLength() ?: -1L
+                if (contentLen > 0L && contentLen != 16L) {
+                    return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.ValidationError("Expected 16-byte AES key, got $contentLen")
                 }
-                MediaHttpClient.KeyFetchResult.Success(bytes)
+                val body = resp.body ?: return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.IoError("Empty key body")
+                val buf = ByteArray(17)
+                var total = 0
+                body.byteStream().use { inp ->
+                    while (total < buf.size) {
+                        val n = inp.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                }
+                if (total != 16) {
+                    return@executeWithImmediateCancel MediaHttpClient.KeyFetchResult.ValidationError("Expected 16-byte AES key, got $total")
+                }
+                MediaHttpClient.KeyFetchResult.Success(buf.copyOf(16))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -440,6 +453,18 @@ class LocalHlsLoopbackProxy(
         } else if (bytes.size == 16) {
             val first = bytes[0].toInt() and 0xFF
             if ((first and 0xFE) == 0xFC) return true // IPv6 ULA fc00::/7
+            // IPv4-mapped IPv6 ::ffff:0:0/96
+            val isV4Mapped = (0 until 10).all { bytes[it] == 0.toByte() } &&
+                bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+            if (isV4Mapped) {
+                val b0 = bytes[12].toInt() and 0xFF
+                val b1 = bytes[13].toInt() and 0xFF
+                if (b0 == 0 || b0 == 10 || b0 == 127) return true
+                if (b0 == 100 && b1 in 64..127) return true
+                if (b0 == 169 && b1 == 254) return true
+                if (b0 == 172 && b1 in 16..31) return true
+                if (b0 == 192 && b1 == 168) return true
+            }
         }
         return false
     }
@@ -513,6 +538,7 @@ class LocalHlsLoopbackProxy(
         var currentUri = entry.originUri
         var redirects = 0
         var activeResp: Response? = null
+        var headersSent = false
         var activeCall: Call? = null
         try {
             while (true) {
@@ -599,6 +625,7 @@ class LocalHlsLoopbackProxy(
                 sb.append("Connection: close\r\n\r\n")
                 output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
                 output.flush()
+                headersSent = true
 
                 if (method != "HEAD") {
                     val bodyStream = resp.body.byteStream()
@@ -614,7 +641,9 @@ class LocalHlsLoopbackProxy(
             }
         } catch (e: IOException) {
             activeCall?.cancel()
-            runCatching { writeSimpleError(output, 502, "Bad Gateway", e.message ?: "Upstream IO error") }
+            if (!headersSent) {
+                runCatching { writeSimpleError(output, 502, "Bad Gateway", e.message ?: "Upstream IO error") }
+            }
         } finally {
             runCatching { activeResp?.close() }
             activeCall?.let {

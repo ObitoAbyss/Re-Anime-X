@@ -64,8 +64,16 @@ class DownloadForegroundService : Service() {
         lastRemaining = remaining
         lastStatus = status
 
+        val isPaused = status == DownloadStatus.PAUSED
         val notif = buildProgressNotification(this, title, ep, pct, speedBps, remaining, status)
-        if (!isForegroundRunning) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (isPaused) {
+            if (isForegroundRunning) {
+                runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+                isForegroundRunning = false
+            }
+            nm.notify(NOTIF_ID_PROGRESS, notif)
+        } else if (!isForegroundRunning) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID_PROGRESS, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
@@ -73,7 +81,6 @@ class DownloadForegroundService : Service() {
             }
             isForegroundRunning = true
         } else {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID_PROGRESS, notif)
         }
         return START_NOT_STICKY
@@ -280,7 +287,7 @@ class DownloadForegroundService : Service() {
             }
             val openPi = PendingIntent.getActivity(
                 context,
-                4502,
+                4501,
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -349,7 +356,7 @@ class DownloadForegroundService : Service() {
                 }
                 val openPi = PendingIntent.getActivity(
                     context,
-                    NOTIF_ID_TIMEOUT,
+                    4510,
                     openIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )

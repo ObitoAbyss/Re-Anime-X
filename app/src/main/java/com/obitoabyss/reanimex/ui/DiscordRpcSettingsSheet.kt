@@ -1059,7 +1059,7 @@ fun DiscordLoginWebViewDialog(
     onDismiss: () -> Unit
 ) {
     BackHandler { onDismiss() }
-    var captured by remember { mutableStateOf(false) }
+    val captured = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     var loadProgress by remember { mutableStateOf(0) }
     var statusNote by remember { mutableStateOf("Loading Discord login...") }
     var webViewHolder by remember { mutableStateOf<WebView?>(null) }
@@ -1133,7 +1133,7 @@ fun DiscordLoginWebViewDialog(
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             loadProgress = newProgress
-                            if (newProgress >= 95 && !captured) {
+                            if (newProgress >= 95 && !captured.get()) {
                                 statusNote = "Sign in to Discord to connect Rich Presence"
                             }
                         }
@@ -1152,17 +1152,21 @@ fun DiscordLoginWebViewDialog(
                         }
 
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                            if (!captured && request != null) {
-                                val u = request.url?.toString().orEmpty()
-                                if (u.contains("discord.com/api/")) {
+                            if (!captured.get() && request != null) {
+                                val reqUri = request.url
+                                val scheme = reqUri?.scheme?.lowercase().orEmpty()
+                                val host = reqUri?.host?.lowercase().orEmpty()
+                                val path = reqUri?.path.orEmpty()
+                                if (scheme == "https" && (host == "discord.com" || host.endsWith(".discord.com")) && path.startsWith("/api/")) {
                                     val auth = request.requestHeaders?.entries
                                         ?.firstOrNull { it.key.equals("authorization", ignoreCase = true) }
                                         ?.value?.trim()?.trim('"').orEmpty()
                                     if (auth.length > 24 && !auth.startsWith("Bearer ", ignoreCase = true) && !auth.startsWith("Bot ", ignoreCase = true)) {
-                                        captured = true
-                                        post {
-                                            statusNote = "Connected!"
-                                            onTokenCaptured(auth)
+                                        if (captured.compareAndSet(false, true)) {
+                                            post {
+                                                statusNote = "Connected!"
+                                                onTokenCaptured(auth)
+                                            }
                                         }
                                     }
                                 }
@@ -1173,7 +1177,7 @@ fun DiscordLoginWebViewDialog(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             val u = url.orEmpty()
-                            if (!captured && (u.contains("/channels") || u.contains("/app"))) {
+                            if (!captured.get() && (u.contains("/channels") || u.contains("/app"))) {
                                 val js = """
                                     (function(){
                                       try {
@@ -1187,8 +1191,7 @@ fun DiscordLoginWebViewDialog(
                                 """.trimIndent()
                                 view?.evaluateJavascript(js) { raw ->
                                     val clean = raw.orEmpty().trim().trim('"').replace("\\\"", "")
-                                    if (!captured && clean.length > 24 && clean != "null") {
-                                        captured = true
+                                    if (!captured.get() && clean.length > 24 && clean != "null" && captured.compareAndSet(false, true)) {
                                         statusNote = "Connected!"
                                         onTokenCaptured(clean)
                                     }

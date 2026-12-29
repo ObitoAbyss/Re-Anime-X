@@ -2157,14 +2157,8 @@ class HlsPrefetchEngine(
                         if (!m.referer.isNullOrBlank()) put("referer", m.referer)
                     })
                 }
-                val f = File(epDir, "extra_audio_manifests.json")
-                val tmp = File(epDir, "extra_audio_manifests.json.tmp")
-                tmp.writeText(arr.toString(), Charsets.UTF_8)
-                if (f.exists()) f.delete()
-                if (!tmp.renameTo(f)) {
-                    tmp.copyTo(f, overwrite = true)
-                    tmp.delete()
-                }
+                val f = File(epDir, "extra_audio_manifests_v1.json")
+                AudioCaptureUtils.writeJsonAtomically(f, arr.toString())
             }
         }
         logger.log("HLS", "Captured full manifest for audio '${manifest.name}' (${manifest.segmentUrls.size} segs) on $cleanKey")
@@ -2179,7 +2173,7 @@ class HlsPrefetchEngine(
             }
         }
         return runCatching {
-            val f = File(offlineEngine.episodeDirFor(cleanKey), "extra_audio_manifests.json")
+            val f = File(offlineEngine.episodeDirFor(cleanKey), "extra_audio_manifests_v1.json")
             if (!f.exists() || f.length() < 2L) return@runCatching emptyList()
             val arr = JSONArray(f.readText(Charsets.UTF_8))
             val out = mutableListOf<CapturedAudioTrackManifest>()
@@ -2865,7 +2859,7 @@ class HlsPrefetchEngine(
         offlineEngine.markPackingMkv(cleanKey, originatingGen)
         val t0 = System.currentTimeMillis()
         val epFontsDir = File(epDir, "fonts")
-        val extMpvFontsDir = File(appContext.filesDir, "mpv/fonts")
+        val extMpvFontsDir = File(appContext.filesDir, "mpv_fonts")
         val fontAttachments = runCatching {
             val isSupportedFont = { f: File ->
                 f.isFile && f.length() in 1_024L..(12L * 1024L * 1024L) && (
@@ -4577,7 +4571,8 @@ class HlsPrefetchEngine(
         audioInventoryByEpisode.remove(cleanKey)
         extraAudioManifestsV2ByEpisode.remove(cleanKey)
         runCatching { File(offlineEngine.episodeDirFor(cleanKey), "audio_inventory.json").delete() }
-        runCatching { File(offlineEngine.episodeDirFor(cleanKey), "audio_manifests_v2").deleteRecursively() }
+        runCatching { File(offlineEngine.episodeDirFor(cleanKey), "extra_audio_manifests.json").delete() }
+        runCatching { File(offlineEngine.episodeDirFor(cleanKey), "extra_audio_manifests_v1.json").delete() }
         if (collectedAudioRenditions.size >= 2) {
             audioRenditionsByEpisode[cleanKey] = collectedAudioRenditions
             persistAudioRenditions(cleanKey, collectedAudioRenditions)

@@ -563,7 +563,31 @@ class ReAnimeWebController(
     private val bridgeAckExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ReAnimeX-BridgeIO").apply { isDaemon = true }
     }
-    private val processedBridgeAcks = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val processedBridgeAcks: MutableMap<String, String> = java.util.Collections.synchronizedMap(
+        object : java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 256
+        }
+    )
+
+    private fun claimOrReplyCachedAck(reqId: String, replyProxy: JavaScriptReplyProxy?): Boolean {
+        if (reqId.isBlank()) return true
+        val existing = synchronized(processedBridgeAcks) {
+            val prev = processedBridgeAcks[reqId]
+            if (prev != null) {
+                prev
+            } else {
+                processedBridgeAcks[reqId] = "IN_FLIGHT"
+                null
+            }
+        }
+        if (existing != null) {
+            if (existing != "IN_FLIGHT" && replyProxy != null) {
+                mainHandler.post { runCatching { replyProxy.postMessage(existing) } }
+            }
+            return false
+        }
+        return true
+    }
 
     fun isDisposed(): Boolean = disposed.get()
 
@@ -593,7 +617,6 @@ class ReAnimeWebController(
             put("ok", ok)
             if (!error.isNullOrBlank()) put("error", error)
         }.toString()
-        if (processedBridgeAcks.size > 256) processedBridgeAcks.clear()
         processedBridgeAcks[requestId] = ackJson
         mainHandler.post {
             runCatching { replyProxy.postMessage(ackJson) }
@@ -942,11 +965,7 @@ class ReAnimeWebController(
                 "reportAudioInventory" -> {
                     val reqId = obj.optString("requestId", "").trim()
                     val hlsId = obj.optString("hlsInstanceId", "").trim()
-                    if (reqId.isNotBlank() && processedBridgeAcks.containsKey(reqId)) {
-                        val cached = processedBridgeAcks[reqId]
-                        if (cached != null && replyProxy != null) mainHandler.post { runCatching { replyProxy.postMessage(cached) } }
-                        return@runCatching
-                    }
+                    if (!claimOrReplyCachedAck(reqId, replyProxy)) return@runCatching
                     val epKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val invFinalized = obj.optBoolean("inventoryFinalized", false)
                     val explicitPresent = obj.optBoolean("explicitArrayPresent", false)
@@ -974,11 +993,7 @@ class ReAnimeWebController(
                 "reportAudioHarvestComplete" -> {
                     val reqId = obj.optString("requestId", "").trim()
                     val hlsId = obj.optString("hlsInstanceId", "").trim()
-                    if (reqId.isNotBlank() && processedBridgeAcks.containsKey(reqId)) {
-                        val cached = processedBridgeAcks[reqId]
-                        if (cached != null && replyProxy != null) mainHandler.post { runCatching { replyProxy.postMessage(cached) } }
-                        return@runCatching
-                    }
+                    if (!claimOrReplyCachedAck(reqId, replyProxy)) return@runCatching
                     val epKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val allCaptured = obj.optBoolean("allCaptured", false)
                     val failObj = obj.optJSONObject("failedReasons")
@@ -1021,11 +1036,7 @@ class ReAnimeWebController(
                 "saveExtraAudioManifest" -> {
                     val reqId = obj.optString("requestId", "").trim()
                     val hlsId = obj.optString("hlsInstanceId", "").trim()
-                    if (reqId.isNotBlank() && processedBridgeAcks.containsKey(reqId)) {
-                        val cached = processedBridgeAcks[reqId]
-                        if (cached != null && replyProxy != null) mainHandler.post { runCatching { replyProxy.postMessage(cached) } }
-                        return@runCatching
-                    }
+                    if (!claimOrReplyCachedAck(reqId, replyProxy)) return@runCatching
                     val epKey = resolveEpisodeKey(obj.optString("episodeKey"))
                     val segsArr = obj.optJSONArray("segments")
                     if (segsArr != null && segsArr.length() > 0) {
@@ -1210,12 +1221,18 @@ class ReAnimeWebController(
                                 val sKeyFmt = so.optString("keyFormat", "identity").ifBlank { "identity" }
                                 val sEnc: TrackEncryptionState = when {
                                     sMethod == "NONE" -> TrackEncryptionState.ConfirmedPlaintext
-                                    sMethod == "AES-128" && sKeyFmt.equals("identity", ignoreCase = true) && sKeyUri.isNotBlank() ->
-                                        TrackEncryptionState.ConfirmedAes128(sKeyUri, sIvHex, "identity")
-                                    sMethod.isNotBlank() && sMethod != "AES-128" ->
+                                    sMethod == "AES-128" && !sKeyFmt.equals("identity", ignoreCase = true) ->
                                         TrackEncryptionState.Unsupported(sMethod, sKeyFmt)
+                                    sMethod == "AES-128" && sKeyUri.isNotBlank() ->
+                                        TrackEncryptionState.ConfirmedAes128(sKeyUri, sIvHex, "identity")
+                                    sMethod == "AES-128" ->
+                                        TrackEncryptionState.MissingKey("", "AES-128 segment missing key URI")
+                                    sMethod.isNotBlank() ->
+                                        TrackEncryptionState.Unsupported(sMethod, sKeyFmt)
+                                    sKeyUri.isNotBlank() && sKeyFmt.equals("identity", ignoreCase = true) ->
+                                        TrackEncryptionState.ConfirmedAes128(sKeyUri, sIvHex, "identity")
                                     sKeyUri.isNotBlank() ->
-                                        TrackEncryptionState.ConfirmedAes128(sKeyUri, sIvHex, sKeyFmt)
+                                        TrackEncryptionState.Unsupported(sMethod.ifBlank { "DRM" }, sKeyFmt)
                                     keyUrlStr.isNotBlank() ->
                                         TrackEncryptionState.ConfirmedAes128(keyUrlStr, keyIvStr, "identity")
                                     else -> TrackEncryptionState.Unknown

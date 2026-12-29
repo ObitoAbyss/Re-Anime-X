@@ -222,7 +222,7 @@ object MediaHttpClient {
         val reqHost = hostKeyFor(req.url)
         var attempt = 0
         var rateLimitBonusLeft = MAX_RATE_LIMIT_EXTRA_RETRIES
-
+        var didOptimistic416Reset = false
         while (attempt < baseAttempts) {
             currentCoroutineContext().ensureActive()
             awaitHostRateLimitCooldown(reqHost)
@@ -244,8 +244,13 @@ object MediaHttpClient {
                     if (wasOptimisticResume416) {
                         supportsRangeResume = false
                         runCatching { dest.delete() }
-                        if (attempt < baseAttempts - 1) {
+                        if (!didOptimistic416Reset) {
+                            didOptimistic416Reset = true
                             lastResult = res
+                            if (attempt >= baseAttempts - 1) {
+                                // Grant exactly 1 reset-from-0 retry even on the final attempt
+                                continue
+                            }
                             attempt++
                             continue
                         }
@@ -569,7 +574,7 @@ object MediaHttpClient {
             onBytesRead = req.onBytesRead
         )
         return when {
-            maxBytes > 0L && dest.length() > maxBytes -> {
+            written == -2L || (maxBytes > 0L && dest.length() > maxBytes) -> {
                 runCatching { dest.delete() }
                 FetchResult.ValidationError("Response exceeded maxBytes ($maxBytes)")
             }
@@ -677,7 +682,7 @@ object MediaHttpClient {
                     if (n <= 0) break
                     total += n
                     onBytesRead?.invoke(n.toLong())
-                    if (maxBytes > 0L && existingBase + total > maxBytes) return -1L
+                    if (maxBytes > 0L && existingBase + total > maxBytes) return -2L
                     if (maxBytes <= 0L && total >= nextSpaceCheckAt) {
                         if (!hasEnoughFreeSpace(dest, MIN_FREE_DISK_BYTES)) return -1L
                         nextSpaceCheckAt = total + (2L * 1024L * 1024L)

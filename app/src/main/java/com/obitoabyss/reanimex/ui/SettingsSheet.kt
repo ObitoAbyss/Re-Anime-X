@@ -32,6 +32,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1060,7 +1061,7 @@ fun SettingsSheet(
                     .graphicsLayer { translationY = sheetOffsetY.value }
                     .clip(sheetShape)
                     .border(1.dp, if (blurUiActive) Color(0x33FFFFFF) else Color(0x24FFFFFF), sheetShape)
-                    .clickable(enabled = false) {}
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
             ) {
                 if (blurUiActive && sheetBackdrop != null) {
                     SheetBlurredBackdrop(

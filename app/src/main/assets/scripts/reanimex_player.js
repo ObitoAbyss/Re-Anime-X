@@ -1156,7 +1156,9 @@
           li.setAttribute('data-front', 'true');
           li.setAttribute('data-type', isSuccess ? 'success' : 'info');
           li.style.cssText = '--index:0;--toasts-before:0;--z-index:1;--offset:0px;--initial-height:34px;';
-          li.innerHTML = `<div data-icon="">${checkSvg}</div><div data-content=""><div data-title="">${String(msg)}</div></div>`;
+          li.innerHTML = `<div data-icon="">${checkSvg}</div><div data-content=""><div data-title=""></div></div>`;
+          const titleEl = li.querySelector('[data-title]');
+          if (titleEl) titleEl.textContent = String(msg);
           ol.appendChild(li);
           if (toastTimer) clearTimeout(toastTimer);
           toastTimer = setTimeout(() => { try { li.remove(); } catch (_) {} }, 2400);
@@ -1258,10 +1260,11 @@
           'overscroll-behavior:contain;touch-action:none;' +
           'font-family:"Inter Variable",Inter,system-ui,sans-serif;';
         backdrop.addEventListener('touchmove', (ev) => { if (ev.cancelable) ev.preventDefault(); }, { passive: false });
+        const escHtml = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         backdrop.innerHTML =
           `<div style="width:100%;max-width:328px;background:rgba(10,10,10,0.92);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:16px;color:#fff;box-shadow:0 16px 40px rgba(0,0,0,0.75);">` +
-          `  <div style="font-size:15px;font-weight:600;color:#fff;margin-bottom:4px;">Download Episode ${String(epNum)}?</div>` +
-          `  <div style="font-size:12px;color:#a1a1aa;margin-bottom:10px;line-height:1.4;">${animeName ? String(animeName) + ' · ' : ''}Saves video, all subtitles, anime info &amp; comments offline.</div>` +
+          `  <div style="font-size:15px;font-weight:600;color:#fff;margin-bottom:4px;">Download Episode ${escHtml(epNum)}?</div>` +
+          `  <div style="font-size:12px;color:#a1a1aa;margin-bottom:10px;line-height:1.4;">${animeName ? escHtml(animeName) + ' · ' : ''}Saves video, all subtitles, anime info &amp; comments offline.</div>` +
           `  <button type="button" data-all-audio="1" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);color:#fff;cursor:pointer;margin-bottom:8px;">` +
           `    <span style="font-size:12px;font-weight:600;">Download All Audio Tracks</span>` +
           `    <span id="rx-dl-aa-pill" style="font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;"></span>` +

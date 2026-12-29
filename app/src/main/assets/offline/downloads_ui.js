@@ -706,7 +706,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function postBridge(action, payload) {
@@ -830,7 +831,7 @@
 
     const groupsMap = new Map();
     for (const ep of filtered) {
-      const key = String(ep.title || ep.slug || 'Anime').trim();
+      const key = String(ep.slug || String(ep.episodeKey || '').split(':')[0] || ep.title || 'Anime').trim();
       if (!groupsMap.has(key)) groupsMap.set(key, []);
       groupsMap.get(key).push(ep);
     }
@@ -861,10 +862,11 @@
       const iconPlayOutline = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22c55e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
       const iconEps = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
 
-      gridHtml = '<div class="rx-dl-grid">' + groups.map(([title, eps]) => {
-        const sortedEps = eps.slice().sort((a, b) => (parseInt(a.ep, 10) || 9999) - (parseInt(b.ep, 10) || 9999));
+      gridHtml = '<div class="rx-dl-grid">' + groups.map(([groupKey, eps]) => {
+        const sortedEps = eps.slice().sort((a, b) => (parseFloat(a.ep) || 9999) - (parseFloat(b.ep) || 9999));
         const first = sortedEps[0] || {};
         const slug = String(first.slug || String(first.episodeKey || '').split(':')[0] || '');
+        const title = String(first.title || slug || groupKey || 'Anime').trim();
         const posterRaw = (eps.find((e) => e.posterUrl) || {}).posterUrl || '';
         const posterSrc = resolvePosterSrc(posterRaw, isOffline);
         const totalBytes = eps.reduce((acc, e) => acc + (Number(e.totalBytes) || 0), 0);
@@ -890,17 +892,17 @@
         const resumeKey = String(first.episodeKey || '');
 
         return `
-          <div class="rx-dl-card" data-rx-card-title="${escapeHtml(title)}">
+          <div class="rx-dl-card" data-rx-card-key="${escapeHtml(groupKey)}">
             <div class="rx-dl-flip-scene">
               <div class="rx-dl-flip-inner">
                 <!-- FRONT FACE -->
-                <div class="rx-dl-face rx-dl-front" data-rx-open-group="${escapeHtml(title)}">
+                <div class="rx-dl-face rx-dl-front" data-rx-open-group="${escapeHtml(groupKey)}">
                   ${posterSrc
                     ? `<img src="${escapeHtml(posterSrc)}" alt="${escapeHtml(title)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><div class="rx-dl-poster-fallback" style="display:none">${escapeHtml(initials)}</div>`
                     : `<div class="rx-dl-poster-fallback">${escapeHtml(initials)}</div>`}
                   <div class="rx-dl-vignette"></div>
                   <span class="rx-dl-status-pill" style="color:${badge.color};">${escapeHtml(badge.text)}</span>
-                  <button class="rx-dl-pencil-btn" type="button" title="Manage" data-rx-flip-card="${escapeHtml(title)}">${iconPencil}</button>
+                  <button class="rx-dl-pencil-btn" type="button" title="Manage" data-rx-flip-card="${escapeHtml(groupKey)}">${iconPencil}</button>
                   <div class="rx-dl-ep-pill">
                     <span class="rx-dl-ep-seg ${subCount === 0 ? 'dim' : ''}">${iconCc}<span>${subCount}</span></span>
                     <span class="rx-dl-ep-div">/</span>
@@ -916,11 +918,11 @@
                   <div class="rx-dl-back-content">
                     <div class="rx-dl-back-head">
                       <span class="rx-dl-back-lbl">MANAGE</span>
-                      <button class="rx-dl-close-btn" type="button" title="Close" data-rx-unflip-card="${escapeHtml(title)}">${iconClose}</button>
+                      <button class="rx-dl-close-btn" type="button" title="Close" data-rx-unflip-card="${escapeHtml(groupKey)}">${iconClose}</button>
                     </div>
                     <div class="rx-dl-back-menu">
                       <button class="rx-dl-mrow primary" type="button" data-rx-resume-ep="${escapeHtml(resumeKey)}" data-rx-series-title="${escapeHtml(title)}">${iconPlayOutline}<span>Resume</span></button>
-                      <button class="rx-dl-mrow" type="button" data-rx-open-episodes="${escapeHtml(title)}">${iconEps}<span>Episodes (${eps.length})</span></button>
+                      <button class="rx-dl-mrow" type="button" data-rx-open-episodes="${escapeHtml(groupKey)}">${iconEps}<span>Episodes (${eps.length})</span></button>
                       <button class="rx-dl-mrow" type="button" data-rx-export-series="${escapeHtml(slug)}" data-rx-series-title="${escapeHtml(title)}">${iconExport}<span>Export MKV</span></button>
                       <button class="rx-dl-mrow danger" type="button" data-rx-delete-series="${escapeHtml(title)}">${iconTrash}<span class="rx-del-lbl">Delete All</span></button>
                     </div>
@@ -1064,7 +1066,7 @@
         const epKey = btn.getAttribute('data-rx-resume-ep') || '';
         closeAllFlipped(null);
         if (epKey) {
-          postBridge('playOfflineEpisode', { episodeKey: epKey });
+          postBridge('openOfflinePlayer', { episodeKey: epKey });
         }
       });
     });
@@ -1126,13 +1128,14 @@
     if (existing) existing.remove();
     if (!state.selectedTitle) return;
     const chosen = allEpisodes
-      .filter((e) => String(e.title || e.slug || 'Anime').trim() === state.selectedTitle)
-      .sort((a, b) => (parseInt(a.ep, 10) || 9999) - (parseInt(b.ep, 10) || 9999));
+      .filter((e) => String(e.slug || String(e.episodeKey || '').split(':')[0] || e.title || 'Anime').trim() === state.selectedTitle)
+      .sort((a, b) => (parseFloat(a.ep) || 9999) - (parseFloat(b.ep) || 9999));
     if (!chosen.length) {
       state.selectedTitle = null;
       return;
     }
     const first = chosen[0];
+    const displayTitle = String(first.title || first.slug || state.selectedTitle || 'Anime').trim();
     const slug = String(first.slug || String(first.episodeKey || '').split(':')[0] || '');
     const posterRaw = (chosen.find((e) => e.posterUrl) || {}).posterUrl || '';
     const posterSrc = resolvePosterSrc(posterRaw, isOffline);
@@ -1147,7 +1150,7 @@
         <div class="rx-dl-sheet-head">
           ${posterSrc ? `<img class="rx-dl-sheet-poster" src="${escapeHtml(posterSrc)}" alt="" />` : ''}
           <div style="flex:1;min-width:0;">
-            <div style="font-size:15px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(state.selectedTitle)}</div>
+            <div style="font-size:15px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(displayTitle)}</div>
             <div style="font-size:11.5px;color:#9ca3af;margin-top:2px;">${chosen.length} episode${chosen.length === 1 ? '' : 's'} · ${formatMb(totalBytes)}</div>
           </div>
           <button class="rx-dl-btn primary" id="rx-sheet-export-all">Export All</button>

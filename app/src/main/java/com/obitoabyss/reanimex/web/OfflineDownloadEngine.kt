@@ -293,11 +293,9 @@ class OfflineDownloadEngine(
 
     private fun getEpisodeNetworkSemaphore(cleanKey: String, maxPermits: Int): Semaphore {
         val cap = maxPermits.coerceAtLeast(1)
-        val existing = episodeNetworkSemaphores[cleanKey]
-        if (existing != null && existing.first == cap) return existing.second
-        val created = cap to Semaphore(cap)
-        episodeNetworkSemaphores[cleanKey] = created
-        return created.second
+        return episodeNetworkSemaphores.compute(cleanKey) { _, prev ->
+            if (prev != null && prev.first == cap) prev else cap to Semaphore(cap)
+        }!!.second
     }
 
     fun cleanupOrphanedParts() {
@@ -2198,7 +2196,7 @@ class OfflineDownloadEngine(
                     totalSegments = totSegs,
                     downloadedBytes = aggBytes,
                     totalBytes = estTotalBytes,
-                    speedBytesPerSec = tracker.speedMeter.currentSpeedBps(),
+                    speedBytesPerSec = liveSpeed,
                     etaSeconds = computedEtaSecs,
                     updatedAtMs = nowMs
                 )
@@ -2590,6 +2588,7 @@ class OfflineDownloadEngine(
         activeTrackJobs.clear()
         allJobs.forEach { it.cancel() }
         episodesByKey.clear()
+        episodeNetworkSemaphores.clear()
         trackTrackerStore.clearAll()
         memAesKeysByTrack.clear()
         memAesKeysByUri.clear()
@@ -2647,7 +2646,7 @@ class OfflineDownloadEngine(
             val invFile = File(dir, "audio_inventory.json")
             if (invFile.exists()) {
                 val inv = JSONObject(invFile.readText(Charsets.UTF_8))
-                val exp = inv.optInt("expected", 0)
+                val exp = inv.optInt("expectedAudioCount", 0)
                 if (exp >= 2 && (File(dir, "episode.mkv").exists() || tsAudioCount >= 2)) {
                     if (exp > count) count = exp
                 }
@@ -2721,6 +2720,7 @@ class OfflineDownloadEngine(
             obj.put("totalSegments", meta.totalSegments)
             obj.put("downloadedSegments", meta.downloadedSegments)
             obj.put("totalBytes", meta.totalBytes)
+            obj.put("audioTrackCount", meta.audioTrackCount.coerceAtLeast(1))
             obj.put("savedAt", meta.savedAt)
             extraUpdater?.invoke(obj)
             val tmp = File(dir, "meta.json.tmp")

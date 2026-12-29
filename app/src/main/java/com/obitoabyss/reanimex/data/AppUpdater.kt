@@ -273,6 +273,8 @@ object AppUpdater {
                 val expected = probe.contentLengthLong.takeIf { it > 0L } ?: release.sizeBytes
                 val md = MessageDigest.getInstance("SHA-256")
                 var copied = 0L
+                var lastEmitMs = 0L
+                var lastEmitPct = -1
                 val buf = ByteArray(32 * 1024)
                 probe.inputStream.use { input ->
                     tmp.outputStream().use { out ->
@@ -283,7 +285,14 @@ object AppUpdater {
                             md.update(buf, 0, n)
                             copied += n
                             if (expected > 0L) {
-                                onProgress((copied.toFloat() / expected.toFloat()).coerceIn(0f, 1f))
+                                val frac = (copied.toFloat() / expected.toFloat()).coerceIn(0f, 1f)
+                                val pct = (frac * 100f).toInt()
+                                val nowMs = System.currentTimeMillis()
+                                if (pct != lastEmitPct || (nowMs - lastEmitMs) >= 100L) {
+                                    lastEmitPct = pct
+                                    lastEmitMs = nowMs
+                                    onProgress(frac)
+                                }
                             }
                         }
                     }
@@ -309,6 +318,9 @@ object AppUpdater {
     }
 
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            return false
+        }
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
             val intent = Intent(Intent.ACTION_VIEW).apply {

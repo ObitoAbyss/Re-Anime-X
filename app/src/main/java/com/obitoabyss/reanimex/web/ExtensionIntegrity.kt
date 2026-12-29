@@ -74,15 +74,21 @@ object ExtensionIntegrity {
     /**
      * Pure verification helper for signing certificate SHA-256 digests (also unit-testable on JVM).
      */
-    fun verifyCertDigests(pkgName: String, certSha256List: List<String>): Result<Unit> = runCatching {
+    fun verifyCertDigests(pkgName: String, certSha256List: List<String>, requireAll: Boolean = false): Result<Unit> = runCatching {
         val cleanPkg = pkgName.trim()
         val allowed = expectedCertSha256(cleanPkg)
             ?: error("Extension package $cleanPkg is not allowlisted by this app.")
         if (certSha256List.isEmpty()) {
             error("Extension APK for $cleanPkg is unsigned or failed signature verification.")
         }
-        val matched = certSha256List.any { actual ->
-            allowed.any { expected -> constantTimeEqualsAscii(expected, actual) }
+        val matched = if (requireAll) {
+            certSha256List.all { actual ->
+                allowed.any { expected -> constantTimeEqualsAscii(expected, actual) }
+            }
+        } else {
+            certSha256List.any { actual ->
+                allowed.any { expected -> constantTimeEqualsAscii(expected, actual) }
+            }
         }
         if (!matched) {
             error("Extension APK signing certificate for $cleanPkg does not match trusted maintainer key.")
@@ -144,7 +150,7 @@ object ExtensionIntegrity {
             }.orEmpty()
 
             val digests = signers.map { sig -> sha256Hex(sig.toByteArray()) }
-            verifyCertDigests(cleanPkg, digests).getOrThrow()
+            verifyCertDigests(cleanPkg, digests, requireAll = signingInfo.hasMultipleSigners()).getOrThrow()
         } else {
             verifyFileHashFallback(file, cleanPkg, versionCode).getOrThrow()
         }

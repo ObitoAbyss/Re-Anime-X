@@ -128,6 +128,7 @@ class DiscordRpcManager(
 
     private val isReady = AtomicBoolean(false)
     private val awaitingHeartbeatAck = AtomicBoolean(false)
+    private val connectLock = Any()
     private val lastSeq = AtomicLong(-1L)
     private val reconnectAttempts = AtomicInteger(0)
     @Volatile private var sessionId: String? = null
@@ -273,15 +274,15 @@ class DiscordRpcManager(
         }
     }
 
-    private fun connectInternal() {
+    private fun connectInternal() = synchronized(connectLock) {
         val tok = config.token.trim()
-        if (!config.enabled || tok.isBlank()) return
+        if (!config.enabled || tok.isBlank()) return@synchronized
         if (!isNetworkValidated()) {
             awaitingNetworkReconnect = true
             disconnectSocketOnly(resumable = true)
             _connectionState.value = DiscordRpcConnectionState.DISCONNECTED
             _statusDetail.value = "Waiting for network..."
-            return
+            return@synchronized
         }
         disconnectSocketOnly(resumable = true)
         reconnectJob?.cancel()
@@ -300,6 +301,7 @@ class DiscordRpcManager(
 
         val inflater = Inflater()
         val zlibBuffer = ByteArrayOutputStream()
+        val maxZlibBufferBytes = 4 * 1024 * 1024
         val inflateBuf = ByteArray(16 * 1024)
 
         webSocket = httpClient.newWebSocket(req, object : WebSocketListener() {
@@ -317,6 +319,12 @@ class DiscordRpcManager(
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
                 if (ws !== webSocket) return
                 val raw = bytes.toByteArray()
+                if (zlibBuffer.size() + raw.size > maxZlibBufferBytes) {
+                    zlibBuffer.reset()
+                    runCatching { inflater.end() }
+                    runCatching { ws.close(1011, "zlib buffer overflow") }
+                    return
+                }
                 zlibBuffer.write(raw)
                 val isFlush = raw.size >= 4 &&
                     raw[raw.size - 4] == 0x00.toByte() &&
@@ -711,6 +719,8 @@ class DiscordRpcManager(
 
         val sigHash = (
             preview.topName + "|" + preview.details + "|" + preview.state + "|" +
+                cfg.activityType + "|" + cfg.titlePlacement + "|" + cfg.showTimestamps + "|" +
+                (pb?.durationSec ?: 0.0).toInt() + "|" +
                 (resolvedLargeImg ?: "") + "|" + (resolvedSmallImg ?: "") + "|" + cfg.showSmallAppBadge + "|" +
                 preview.buttons.joinToString() + "|" +
                 (pb?.isPlaying == true) + "|" + ((pb?.positionSec ?: 0.0).toInt() / 5)
@@ -745,11 +755,13 @@ class DiscordRpcManager(
 
     private fun resolveAppBadgeAsset(appId: String, token: String): String? {
         val cachedUrl = appIconCdnCache[appId]
-        val iconUrl = if (cachedUrl != null) {
-            cachedUrl.ifBlank { null }
+        val iconUrl = if (!cachedUrl.isNullOrBlank()) {
+            cachedUrl
         } else {
             val fetched = fetchDiscordApplicationIconUrl(appId)
-            appIconCdnCache[appId] = fetched.orEmpty()
+            if (!fetched.isNullOrBlank()) {
+                appIconCdnCache[appId] = fetched
+            }
             fetched
         }
         if (iconUrl.isNullOrBlank()) {
@@ -798,8 +810,6 @@ class DiscordRpcManager(
                 .build()
             restClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    if (externalAssetCache.size > 120) externalAssetCache.clear()
-                    externalAssetCache[imageUrl] = ""
                     return@use null
                 }
                 val raw = resp.body?.string().orEmpty()

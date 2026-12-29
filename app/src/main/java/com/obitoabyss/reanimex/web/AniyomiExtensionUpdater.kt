@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -62,16 +64,20 @@ object AniyomiExtensionUpdater {
             }
             try {
                 if (conn.responseCode !in 200..299) error("Download HTTP ${conn.responseCode}")
+                val maxApkBytes = 50L * 1024L * 1024L
                 val total = conn.contentLengthLong.coerceAtLeast(1L)
+                if (conn.contentLengthLong > maxApkBytes) error("Extension APK exceeds 50 MB limit")
                 var readTotal = 0L
                 val buf = ByteArray(32 * 1024)
                 conn.inputStream.use { inp ->
                     FileOutputStream(tmp).use { out ->
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = inp.read(buf)
                             if (n <= 0) break
-                            out.write(buf, 0, n)
                             readTotal += n
+                            if (readTotal > maxApkBytes) error("Extension APK exceeds 50 MB limit")
+                            out.write(buf, 0, n)
                             onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                         }
                     }
@@ -102,10 +108,11 @@ object AniyomiExtensionUpdater {
             }
             // Required by Android 14+ (API 34/35) for DexClassLoader / PathClassLoader
             dest.setReadOnly()
-            // Best-effort cache of extension icon for offline display
-            if (remote.iconUrl.startsWith("http", ignoreCase = true)) {
+            // Best-effort cache of extension icon for offline display (HTTPS only + size cap)
+            if (remote.iconUrl.startsWith("https://", ignoreCase = true)) {
                 runCatching {
                     val iconFile = File(dir, "${safePkg}_icon.png")
+                    val iconTmp = File(dir, "${safePkg}_icon.png.tmp")
                     val iconConn = (URL(remote.iconUrl).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 8_000
                         readTimeout = 10_000
@@ -113,13 +120,29 @@ object AniyomiExtensionUpdater {
                         setRequestProperty("User-Agent", "ReAnimeX-ExtensionUpdater")
                     }
                     try {
-                        if (iconConn.responseCode in 200..299) {
+                        val maxIconBytes = 2L * 1024L * 1024L
+                        if (iconConn.responseCode in 200..299 && iconConn.contentLengthLong <= maxIconBytes) {
+                            var iconBytes = 0L
+                            val ibuf = ByteArray(8 * 1024)
                             iconConn.inputStream.use { inp ->
-                                iconFile.outputStream().use { out -> inp.copyTo(out) }
+                                iconTmp.outputStream().use { out ->
+                                    while (true) {
+                                        val n = inp.read(ibuf)
+                                        if (n <= 0) break
+                                        iconBytes += n
+                                        if (iconBytes > maxIconBytes) error("Icon exceeds 2 MB limit")
+                                        out.write(ibuf, 0, n)
+                                    }
+                                }
+                            }
+                            if (!iconTmp.renameTo(iconFile)) {
+                                iconTmp.copyTo(iconFile, overwrite = true)
+                                runCatching { iconTmp.delete() }
                             }
                         }
                     } finally {
                         iconConn.disconnect()
+                        runCatching { if (iconTmp.exists()) iconTmp.delete() }
                     }
                 }
             }
@@ -144,8 +167,22 @@ object AniyomiExtensionUpdater {
                 setRequestProperty("User-Agent", "ReAnimeX-ExtensionUpdater")
             }
             val body = try {
+                val maxJsonBytes = 2L * 1024L * 1024L
                 if (conn.responseCode !in 200..299) error("Repo HTTP ${conn.responseCode}")
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (conn.contentLengthLong > maxJsonBytes) error("Repo index exceeds 2 MB limit")
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var readTotal = 0L
+                conn.inputStream.use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        readTotal += n
+                        if (readTotal > maxJsonBytes) error("Repo index exceeds 2 MB limit")
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.toString(Charsets.UTF_8.name())
             } finally {
                 conn.disconnect()
             }
@@ -156,6 +193,9 @@ object AniyomiExtensionUpdater {
                 val pkg = o.optString("pkg").trim()
                 val apk = o.optString("apk").trim()
                 if (pkg.isBlank() || apk.isBlank()) continue
+                if (pkg.contains("..") || pkg.contains('/') || pkg.contains('\\') ||
+                    apk.contains("..") || apk.contains('/') || apk.contains('\\')
+                ) continue
                 val name = o.optString("name", pkg).removePrefix("Aniyomi: ").trim()
                 list.add(
                     RemoteAniyomiExtension(
@@ -193,16 +233,20 @@ object AniyomiExtensionUpdater {
             }
             try {
                 if (conn.responseCode !in 200..299) error("Download HTTP ${conn.responseCode}")
+                val maxApkBytes = 50L * 1024L * 1024L
                 val total = conn.contentLengthLong.coerceAtLeast(1L)
+                if (conn.contentLengthLong > maxApkBytes) error("Extension APK exceeds 50 MB limit")
                 var readTotal = 0L
                 val buf = ByteArray(32 * 1024)
                 conn.inputStream.use { inp ->
                     FileOutputStream(tmp).use { out ->
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = inp.read(buf)
                             if (n <= 0) break
-                            out.write(buf, 0, n)
                             readTotal += n
+                            if (readTotal > maxApkBytes) error("Extension APK exceeds 50 MB limit")
+                            out.write(buf, 0, n)
                             onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
                         }
                     }

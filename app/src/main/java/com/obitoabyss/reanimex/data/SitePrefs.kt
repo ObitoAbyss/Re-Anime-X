@@ -313,23 +313,30 @@ class SitePrefs(context: Context) {
             ed.putString(KEY_APPLOCK_RECENTS_MODE, recentsMode)
             ed.putBoolean(KEY_APPLOCK_HIDE_RECENTS, recentsMode == RECENTS_BLACK)
         }
+        val existingAuth = prefs.getString(KEY_APPLOCK_AUTH_TYPE, APPLOCK_AUTH_BIOMETRIC) ?: APPLOCK_AUTH_BIOMETRIC
         val activeAuth = if (authType != null && authType in VALID_APPLOCK_AUTH_TYPES) {
             ed.putString(KEY_APPLOCK_AUTH_TYPE, authType)
             if (authType == APPLOCK_AUTH_BIOMETRIC) {
                 ed.putBoolean(KEY_APPLOCK_BIOMETRIC, true)
             }
+            if (pin == null && authType == APPLOCK_AUTH_DIGITS && existingAuth == APPLOCK_AUTH_PASSWORD) {
+                val existingPin = prefs.getString(KEY_APPLOCK_PIN, "").orEmpty()
+                if (existingPin.any { !it.isDigit() }) {
+                    ed.putString(KEY_APPLOCK_PIN, "")
+                }
+            }
             authType
         } else {
-            prefs.getString(KEY_APPLOCK_AUTH_TYPE, APPLOCK_AUTH_BIOMETRIC) ?: APPLOCK_AUTH_BIOMETRIC
+            existingAuth
         }
         if (biometricEnabled != null) {
             ed.putBoolean(KEY_APPLOCK_BIOMETRIC, biometricEnabled)
         }
         if (pin != null) {
-            val sanitized = if (activeAuth == APPLOCK_AUTH_PASSWORD) {
-                pin.trim().take(32)
-            } else {
-                pin.filter { it.isDigit() }.take(8)
+            val sanitized = when (activeAuth) {
+                APPLOCK_AUTH_PASSWORD -> pin.trim().take(32)
+                APPLOCK_AUTH_DIGITS -> pin.filter { it.isDigit() }.take(8)
+                else -> pin.trim().take(32)
             }
             ed.putString(KEY_APPLOCK_PIN, sanitized)
         }

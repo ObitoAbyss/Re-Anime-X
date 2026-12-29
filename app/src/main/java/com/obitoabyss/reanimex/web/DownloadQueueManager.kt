@@ -184,8 +184,11 @@ class DownloadQueueManager(
             _isQueuePaused.value = false
             val idx = items.indexOfFirst { it.episodeKey == episodeKey.trim() }
             if (idx >= 0) {
-                items[idx] = items[idx].copy(status = DownloadStatus.QUEUED, errorMessage = null)
-                publishAndSaveLocked()
+                val cur = items[idx].status
+                if (cur != DownloadStatus.DOWNLOADING && cur != DownloadStatus.PACKING_MKV) {
+                    items[idx] = items[idx].copy(status = DownloadStatus.QUEUED, errorMessage = null)
+                    publishAndSaveLocked()
+                }
             }
         }
     }

@@ -258,7 +258,7 @@ class DebugLogger(context: Context? = null) {
         private const val CRASH_FILE_NAME = "last_crash.log"
 
         private val SECRET_PARAM_RE = Regex("""([?&](?:token|sig|signature|auth|key|access_token|session)=)[^&\s]+""", RegexOption.IGNORE_CASE)
-        private val AUTH_HEADER_RE = Regex("""(Authorization:\s*)([^\s,;]+)""", RegexOption.IGNORE_CASE)
+        private val AUTH_HEADER_RE = Regex("""(Authorization:\s*)([^\r\n,;]+)""", RegexOption.IGNORE_CASE)
         private val COOKIE_HEADER_RE = Regex("""((?:Set-)?Cookie:\s*)([^\r\n]+)""", RegexOption.IGNORE_CASE)
         private val DISCORD_TOKEN_RE = Regex("""\b[MN][A-Za-z\d_-]{23,28}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}\b""")
 

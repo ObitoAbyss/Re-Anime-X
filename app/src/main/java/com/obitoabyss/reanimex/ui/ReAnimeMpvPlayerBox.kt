@@ -167,6 +167,9 @@ private val mpvCommandExecutor = Executors.newSingleThreadExecutor { r ->
     Thread(r, "ReAnimeX-MPV").apply { isDaemon = true }
 }
 
+private val mpvInstanceSeq = java.util.concurrent.atomic.AtomicLong(0L)
+private val activeMpvInstanceGen = java.util.concurrent.atomic.AtomicLong(0L)
+
 private val mpvMainHandler = Handler(Looper.getMainLooper())
 
 private fun runMpvAsync(block: () -> Unit) {
@@ -438,6 +441,16 @@ fun ReAnimeMpvPlayerBox(
     val latestAutoPlay by rememberUpdatedState(autoPlay)
     val latestAutoNext by rememberUpdatedState(autoNext)
     val latestOnEpisodeCompleted by rememberUpdatedState(onEpisodeCompleted)
+    val latestMkvSubTracks by rememberUpdatedState(mkvSubTracks)
+    val latestSelectedMkvSubId by rememberUpdatedState(selectedMkvSubId)
+    val myMpvGen = remember { mpvInstanceSeq.incrementAndGet() }
+    val isSubActiveNow: () -> Boolean = {
+        if (latestPlaybackMedia?.isMkv == true && latestMkvSubTracks.isNotEmpty()) {
+            latestSelectedMkvSubId > 0
+        } else {
+            latestSelectedSubIdx >= 0
+        }
+    }
 
     val showCompactBadge: (String, Boolean) -> Unit = { text, persist ->
         overlayBadgeText = text
@@ -681,7 +694,7 @@ fun ReAnimeMpvPlayerBox(
                     mpvMainHandler.post {
                         if (!alive) return@post
                         isPlaying = playingNow
-                        latestOnPipStateChanged?.invoke(playingNow, latestSelectedSubIdx >= 0, latestIsMuted)
+                        latestOnPipStateChanged?.invoke(playingNow, isSubActiveNow(), latestIsMuted)
                         val posNow = livePosSecRef.get()
                         latestOnRpcPlaybackUpdate?.invoke(playingNow, posNow, durationSec)
                         if (!playingNow && posNow > 3.0 && durationSec > 10.0) {
@@ -761,7 +774,9 @@ fun ReAnimeMpvPlayerBox(
             }
         }
 
+        activeMpvInstanceGen.set(myMpvGen)
         runMpvAsync {
+            if (activeMpvInstanceGen.get() != myMpvGen) return@runMpvAsync
             val fontDir = prepareMpvFontsConfig(context)
             runCatching {
                 MPVLib.create(context.applicationContext)
@@ -799,10 +814,11 @@ fun ReAnimeMpvPlayerBox(
             latestOnRpcClosed?.invoke()
             alive = false
             loadSessionTracker.invalidateAll()
-            val posMs = (currentPosSec * 1000.0).toLong()
+            val posSec = livePosSecRef.get()
+            val posMs = (posSec * 1000.0).toLong()
             if (posMs > 3000L) {
                 latestOnSaveResumePos(latestEpisodeKey, posMs)
-                if (durationSec > 10.0) latestOnSyncWatchProgress?.invoke(currentPosSec, durationSec)
+                if (durationSec > 10.0) latestOnSyncWatchProgress?.invoke(posSec, durationSec)
             }
             ActiveMpvPipBridge.onTogglePlay = null
             ActiveMpvPipBridge.onSeekDeltaSec = null
@@ -810,6 +826,7 @@ fun ReAnimeMpvPlayerBox(
             ActiveMpvPipBridge.onToggleMute = null
             mpvReady = false
             runMpvAsync {
+                if (activeMpvInstanceGen.get() != myMpvGen) return@runMpvAsync
                 MPVLib.removeObserver(observer)
                 MPVLib.command(arrayOf("stop"))
                 MPVLib.setPropertyString("vo", "null")
@@ -826,25 +843,34 @@ fun ReAnimeMpvPlayerBox(
     }
 
     // Wire PiP commands to active libmpv instance
-    LaunchedEffect(mpvReady, selectedSubIdx, availableSubs.size) {
+    LaunchedEffect(mpvReady, selectedSubIdx, availableSubs.size, selectedMkvSubId, mkvSubTracks.size) {
         if (!mpvReady) return@LaunchedEffect
         ActiveMpvPipBridge.onToggleMute = {
             val nextMute = !latestIsMuted
             isMuted = nextMute
-            latestOnPipStateChanged?.invoke(latestIsPlaying, latestSelectedSubIdx >= 0, nextMute)
+            latestOnPipStateChanged?.invoke(latestIsPlaying, isSubActiveNow(), nextMute)
             runMpvAsync { MPVLib.setPropertyBoolean("mute", nextMute) }
         }
         ActiveMpvPipBridge.onTogglePlay = {
             val nextPause = latestIsPlaying
             isPlaying = !nextPause
-            latestOnPipStateChanged?.invoke(!nextPause, latestSelectedSubIdx >= 0, latestIsMuted)
+            latestOnPipStateChanged?.invoke(!nextPause, isSubActiveNow(), latestIsMuted)
             runMpvAsync { MPVLib.setPropertyBoolean("pause", nextPause) }
         }
         ActiveMpvPipBridge.onSeekDeltaSec = { delta ->
             runMpvAsync { MPVLib.command(arrayOf("seek", String.format(Locale.US, "%.1f", delta), "relative")) }
         }
         ActiveMpvPipBridge.onToggleSubs = {
-            selectedSubIdx = if (selectedSubIdx >= 0) -1 else pickDefaultSubIndex(availableSubs)
+            if (latestPlaybackMedia?.isMkv == true && latestMkvSubTracks.isNotEmpty()) {
+                val nextId = if (latestSelectedMkvSubId > 0) -1 else (latestMkvSubTracks.firstOrNull()?.id ?: 1)
+                selectedMkvSubId = nextId
+                runMpvAsync { MPVLib.setPropertyString("sid", if (nextId > 0) nextId.toString() else "no") }
+                latestOnPipStateChanged?.invoke(latestIsPlaying, nextId > 0, latestIsMuted)
+            } else {
+                val nextIdx = if (selectedSubIdx >= 0) -1 else pickDefaultSubIndex(availableSubs)
+                selectedSubIdx = nextIdx
+                latestOnPipStateChanged?.invoke(latestIsPlaying, nextIdx >= 0, latestIsMuted)
+            }
         }
     }
 
@@ -1037,12 +1063,15 @@ fun ReAnimeMpvPlayerBox(
                             val oldSurf = attachedSurface
                             attachedSurface = null
                             runMpvAsync {
-                                MPVLib.setPropertyString("vo", "null")
-                                MPVLib.setOptionString("force-window", "no")
-                                MPVLib.detachSurface()
+                                if (activeMpvInstanceGen.get() == myMpvGen) {
+                                    MPVLib.setPropertyString("vo", "null")
+                                    MPVLib.setOptionString("force-window", "no")
+                                    MPVLib.detachSurface()
+                                }
                                 runCatching { oldSurf?.release() }
+                                runCatching { st.release() }
                             }
-                            return true
+                            return false
                         }
                         override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                     }

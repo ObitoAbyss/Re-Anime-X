@@ -62,11 +62,19 @@ class MediaUrlValidatorTest {
     }
 
     @Test
-    fun localExtensionProxyExemptionMatchesOnlyLoopbackKpPath() {
-        assertTrue(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:41234/_kp/stream.m3u8")))
-        assertTrue(MediaUrlValidator.validate("http://127.0.0.1:41234/_kp/stream.m3u8", allowLocalTest = false).isSuccess)
-        assertFalse(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:41234/other/stream.m3u8")))
-        assertTrue(MediaUrlValidator.validate("http://127.0.0.1:41234/other/stream.m3u8", allowLocalTest = false).isFailure)
+    fun localExtensionProxyExemptionMatchesOnlyRegisteredLoopbackPorts() {
+        assertFalse(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:41234/_kp/stream.m3u8")))
+        assertTrue(MediaUrlValidator.validate("http://127.0.0.1:41234/_kp/stream.m3u8", allowLocalTest = false).isFailure)
+        MediaUrlValidator.registerExtensionLoopbackPort(41234)
+        try {
+            assertTrue(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:41234/_kp/stream.m3u8")))
+            assertTrue(MediaUrlValidator.validate("http://127.0.0.1:41234/_kp/stream.m3u8", allowLocalTest = false).isSuccess)
+            assertTrue(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:41234/other/stream.m3u8")))
+            assertFalse(MediaUrlValidator.isLocalExtensionProxy(URI("http://127.0.0.1:49999/_kp/stream.m3u8")))
+            assertTrue(MediaUrlValidator.validate("http://127.0.0.1:49999/_kp/stream.m3u8", allowLocalTest = false).isFailure)
+        } finally {
+            MediaUrlValidator.unregisterExtensionLoopbackPort(41234)
+        }
     }
 
     @Test
